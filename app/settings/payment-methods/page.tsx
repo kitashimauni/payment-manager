@@ -81,7 +81,8 @@ export default function PaymentMethodsPage() {
   const activeMethods = useMemo(() => draft.filter((method) => method.isActive && !isDeleted(method.id)), [draft, isDeleted]);
   const archivedMethods = useMemo(() => draft.filter((method) => !method.isActive || isDeleted(method.id)), [draft, isDeleted]);
   const changeCount = paymentMethodDraftChangeCount(snapshot, draft);
-  const hasUnsavedChanges = changeCount > 0;
+  const hasUnaddedName = addName.trim().length > 0;
+  const hasUnsavedChanges = changeCount > 0 || hasUnaddedName;
   const hasInvalidName = draft.some((method) => !method.name.trim());
   dirtyRef.current = hasUnsavedChanges;
 
@@ -201,6 +202,12 @@ export default function PaymentMethodsPage() {
     setNotice(null);
   }
 
+  function cancelAddedMethod(id: string) {
+    if (operationInFlight.current || !id.startsWith("draft:") || baselineById.has(id)) return;
+    setDraft((previous) => previous.filter((method) => method.id !== id));
+    setNotice(null);
+  }
+
   function discard() {
     if (operationInFlight.current) return;
     clearStoredDraft();
@@ -212,7 +219,7 @@ export default function PaymentMethodsPage() {
   }
 
   async function save() {
-    if (operationInFlight.current || !hasUnsavedChanges) return;
+    if (operationInFlight.current || changeCount === 0 || hasUnaddedName) return;
     if (hasInvalidName) {
       setNotice({ kind: "error", text: "支払い方法名は1〜40文字で入力してください。" });
       return;
@@ -243,10 +250,11 @@ export default function PaymentMethodsPage() {
     <OfflineAwareLink href="/settings" className="back-link">← 設定に戻る</OfflineAwareLink>
     <div className="page-header"><div><div className="eyebrow">Payment methods</div><h1>支払い方法</h1><p className="lede">よく使う順に並べておくと、入力がさらに速くなります。</p></div></div>
     <p className="helper-text method-edit-guide">名前変更・並び替え・追加・アーカイブを編集した後、画面下の「変更を保存」で一括確定します。Enterでは保存されません。</p>
-    {hasUnsavedChanges ? <p role="status" className="method-draft-warning">未保存の変更があります（{changeCount}件）。移動する前に保存または破棄してください。</p> : null}
+    {hasUnsavedChanges ? <p role="status" className="method-draft-warning">未保存の変更があります。移動する前に保存または破棄してください。</p> : null}
     {notice ? <p role={notice.kind === "error" ? "alert" : "status"} className={notice.kind === "error" ? "error-banner" : "method-success"}>{notice.text}</p> : null}
     {pending ? <p role="status" className="helper-text method-pending">変更の保存中…</p> : null}
     <form className="group-add" onSubmit={add}><input className="text-input" value={addName} onChange={(event) => setAddName(event.target.value.slice(0, 40))} placeholder="例：楽天Pay、デビットカード" maxLength={40} aria-label="支払い方法名" disabled={pending} /><button className="secondary-button" type="submit" disabled={pending || !addName.trim()}>＋ 追加</button></form>
+    {hasUnaddedName ? <p className="method-draft-warning" role="status">入力中の名前はまだ追加されていません。「＋ 追加」を押してから一括保存してください。</p> : null}
     <section className="method-panel"><div className="panel-heading"><h2>利用中</h2><span className="helper-text">{activeMethods.length}件</span></div>
       {activeMethods.length === 0 ? <div className="empty-state">利用できる支払い方法がありません。</div> : activeMethods.map((method, index) => {
         const originalName = baselineById.get(method.id)?.name ?? method.name;
@@ -257,15 +265,16 @@ export default function PaymentMethodsPage() {
             <button className="small-button" type="button" disabled={pending || index === 0} onClick={() => move(method.id, -1)} aria-label="上へ">↑</button>
             <button className="small-button" type="button" disabled={pending || index === activeMethods.length - 1} onClick={() => move(method.id, 1)} aria-label="下へ">↓</button>
             <button className="small-button ghost" type="button" disabled={pending} onClick={() => changeActive(method.id, false)}>アーカイブ</button>
+            {method.id.startsWith("draft:") && !baselineById.has(method.id) ? <button className="small-button ghost" type="button" disabled={pending} onClick={() => cancelAddedMethod(method.id)}>追加を取り消す</button> : null}
           </div>
         </div>;
       })}
     </section>
-    {archivedMethods.length > 0 ? <section className="method-panel archive-list" style={{ marginTop: 16 }}><div className="panel-heading"><h2>アーカイブ</h2><span className="helper-text">履歴の参照用に保持</span></div>{archivedMethods.map((method) => <div className="method-item" key={method.id}><span>{method.name}</span>{isDeleted(method.id) ? <span className="helper-text">削除済み（再表示不可）</span> : <button className="small-button ghost" type="button" disabled={pending} onClick={() => changeActive(method.id, true)}>再表示</button>}</div>)}</section> : null}
+    {archivedMethods.length > 0 ? <section className="method-panel archive-list" style={{ marginTop: 16 }}><div className="panel-heading"><h2>アーカイブ</h2><span className="helper-text">履歴の参照用に保持</span></div>{archivedMethods.map((method) => <div className="method-item" key={method.id}><span>{method.name}</span><div className="method-controls">{isDeleted(method.id) ? <span className="helper-text">削除済み（再表示不可）</span> : <button className="small-button ghost" type="button" disabled={pending} onClick={() => changeActive(method.id, true)}>再表示</button>}{method.id.startsWith("draft:") && !baselineById.has(method.id) ? <button className="small-button ghost" type="button" disabled={pending} onClick={() => cancelAddedMethod(method.id)}>追加を取り消す</button> : null}</div></div>)}</section> : null}
     <p className="helper-text" style={{ marginTop: 16 }}>履歴から参照されている支払い方法は物理削除せず、アーカイブして残します。</p>
     {hasUnsavedChanges ? <div className="method-save-bar" role="region" aria-label="未保存の変更">
-      <span className="method-save-count">{changeCount}件の未保存の変更</span>
-      <div className="method-save-actions"><button className="secondary-button" type="button" disabled={pending} onClick={discard}>変更を破棄</button><button className="primary-button" type="button" disabled={pending || hasInvalidName} onClick={() => void save()}>{pending ? "保存中…" : "変更を保存"}</button></div>
+      <span className="method-save-count">{changeCount > 0 ? `${changeCount}件の未保存の変更` : "追加欄に未確定の入力があります"}</span>
+      <div className="method-save-actions"><button className="secondary-button" type="button" disabled={pending} onClick={discard}>変更を破棄</button><button className="primary-button" type="button" disabled={pending || changeCount === 0 || hasUnaddedName || hasInvalidName} onClick={() => void save()}>{pending ? "保存中…" : "変更を保存"}</button></div>
     </div> : null}
   </div>;
 }

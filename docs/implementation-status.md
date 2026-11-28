@@ -22,7 +22,7 @@
 | Tailscale限定の単一ユーザー同期（Issue #38） | 実装済み（実Tailnet現地検証待ち） | 明示的な`AUTH_MODE=trusted-proxy-single-user`、固定UUIDとbootstrap、秘密ヘッダー＋Origin/Fetch Metadata検証、Push/Pull共通principal、端末側identity取得、同期所有者照合、初回確認、Compose環境変数、Nginx/DNS-01/Split DNS手順 |
 | デスクトップ画面幅の安定化（Issue #43） | 実装済み | `scrollbar-gutter: stable`で縦スクロールバーの出現差による横ずれを抑制。ナビゲーションをヘッダー内のFlexレイアウトに統合し、中間幅では独立した段に配置。カード・一覧・設定の長文による横方向のはみ出しを抑止。390/768/1024/1280/1440pxでタブ切替をE2E検証 |
 | 支払い方法編集・並び替えの整合性（Issue #48） | 実装済み | 名前の明示的な保存/取消・Enter/Escape操作、未保存/処理中/失敗の表示、操作直列化、古い一覧取得の無視。名前変更・アーカイブ・並び替えは保存時にIndexedDBの最新値を参照し、並び替えは複数方法とOutboxを単一transactionで確定。順序同値の決定的な並べ替え・高速連続更新時の単調な更新時刻を採用 |
-| 支払い方法の画面一括保存（Issue #50） | 実装済み | 名前・順序・追加・アーカイブ/再表示を全画面draftで編集し、共通の「変更を保存」「変更を破棄」で確定/取消。下部固定のアクション領域、sessionStorage復元、未保存遷移確認、保存中の操作抑止、一括IndexedDB/Outbox原子コミットと競合検出 |
+| 支払い方法の画面一括保存（Issue #50） | 実装済み | 名前・順序・追加・アーカイブ/再表示を全画面draftで編集し、共通の「変更を保存」「変更を破棄」で確定/取消。仮追加の個別取消、追加欄入力中の離脱警告、下部固定アクション、sessionStorage復元、保存中の操作抑止、一括IndexedDB/Outbox原子コミットと競合検出 |
 
 ## 重要な実装判断
 
@@ -33,7 +33,7 @@
 - Groupは必須にせず、削除時はPaymentを削除せず `groupId = null` とする。
 - 参照中のPayment Methodは物理削除せず、アーカイブして履歴表示を壊さない。
 - Payment Methodは新規入力候補にはactiveのみを使い、ホームと履歴の支払い表示にはアーカイブ済みを含む一覧を使う。
-- Payment Methodの編集画面ではpersisted snapshotと全画面draftを分離し、名前・順序・追加・アーカイブ/再表示はDB/Outboxへ即時書き込まない。画面下部の固定アクションから変更全体を明示保存/破棄し、Enterによる行単位確定はしない。下書きと基準snapshotはsessionStorageで保持し、戻る/進む・再訪・保存失敗時にも復元する。リンク遷移時にはNext.js `Link.onNavigate`と共通NavigationBlockerで変更全体の破棄を確認する（キャンセルは編集継続）。**DB保存が進行中は破棄確認を出さず、入力・二重保存・リンク遷移を抑止する**。通常のページ離脱には`beforeunload`警告も使う。古い一覧取得は世代番号で破棄し、編集中の外部変更ではdraftを上書きしない。
+- Payment Methodの編集画面ではpersisted snapshotと全画面draftを分離し、名前・順序・追加・アーカイブ/再表示はDB/Outboxへ即時書き込まない。画面下部の固定アクションから変更全体を明示保存/破棄し、Enterによる行単位確定はしない。仮追加行は個別に取り消せる。追加欄に未確定の名前を入力した場合も離脱警告・sessionStorage復元の対象とし、その名前を「＋追加」するまでは一括保存を無効にする。下書きと基準snapshotはsessionStorageで保持し、戻る/進む・再訪・保存失敗時にも復元する。リンク遷移時にはNext.js `Link.onNavigate`と共通NavigationBlockerで変更全体の破棄を確認する（キャンセルは編集継続）。**DB保存が進行中は破棄確認を出さず、入力・二重保存・リンク遷移を抑止する**。通常のページ離脱には`beforeunload`警告も使う。古い一覧取得は世代番号で破棄し、編集中の外部変更ではdraftを上書きしない。
 - 一括保存は最新のPayment Methodを単一IndexedDB `readwrite` transaction内で読み込み、基準snapshotから編集されたEntityの`updatedAt`を比較して競合を検出する。競合時は全体を中止し、draftを残して再読み込み/再編集を促す。無関係な外部変更は可能な限り保持し、正式UUID/時刻は新規追加の保存時に採番する。実際に更新する各EntityだけをOutboxとともに原子的に記録し、transaction成功後のみ変更通知する。Outbox書き込み失敗時は全件ロールバックする。
 - `deletedAt`が非nullのPayment Methodは通常のアーカイブと区別して削除済み（再表示不可）と示し、誤った復元ボタンを出さない。過去のPaymentの参照表示は保持する。
 - 並び替えは現在の利用中の支払い方法を一括して並べ直し、アーカイブを含む全方法の`sortOrder`を連番に正規化する。更新対象とOutboxは単一IndexedDB transactionでコミットする。支払い方法ごとに`updatedAt`を既存値より単調増加させることで同一端末での高速操作が同時刻扱いになることを避ける。端末間同期は従来のEntity単位LWWであり、**複数端末が同時に異なる並べ替えをしたときは操作全体の原子性は保証しない**。重複順序の表示は`sortOrder`→`createdAt`→`id`で決定する。
