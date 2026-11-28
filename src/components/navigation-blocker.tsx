@@ -39,7 +39,7 @@ export function NavigationBlockerProvider({ children }: { children: ReactNode })
       return false;
     }
     if (!isBlocked) return true;
-    if (!window.confirm("未保存の支払い方法名があります。変更を破棄して移動しますか？")) return false;
+    if (!window.confirm("支払い方法に未保存の変更があります。変更を破棄して移動しますか？\nキャンセルすると編集を続けられます。")) return false;
     discardHandler.current?.();
     setIsBlocked(false);
     return true;

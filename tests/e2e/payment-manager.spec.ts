@@ -304,6 +304,8 @@ test("keeps archived payment methods visible in payment history", async ({ page 
   await page.getByLabel("支払い方法名").fill("E2Eアーカイブ方法");
   await page.getByRole("button", { name: "＋ 追加", exact: true }).click();
   await expect(page.getByLabel("E2Eアーカイブ方法の名前", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "変更を保存", exact: true }).click();
+  await expect(page.getByText("支払い方法の変更を保存しました。", { exact: true })).toBeVisible();
 
   await page.getByRole("link", { name: "記録", exact: true }).click();
   await openHome(page);
@@ -312,29 +314,34 @@ test("keeps archived payment methods visible in payment history", async ({ page 
   const methodRow = page.locator(".method-item").filter({ has: page.getByLabel("E2Eアーカイブ方法の名前", { exact: true }) });
   await methodRow.getByRole("button", { name: "アーカイブ", exact: true }).click();
   await expect(page.locator(".archive-list").getByText("E2Eアーカイブ方法", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "変更を保存", exact: true }).click();
+  await expect(page.getByText("支払い方法の変更を保存しました。", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "変更を保存", exact: true })).toHaveCount(0);
 
   await page.getByRole("link", { name: "履歴", exact: true }).click();
   await expect(page.locator(".payment-row").filter({ hasText: "E2Eアーカイブ履歴" })).toContainText("E2Eアーカイブ方法");
 });
 
-test("saves a renamed method explicitly and keeps its reordered position after reload", async ({ page }) => {
+test("saves multiple names, a new method and reordering in a single batch", async ({ page }) => {
   await page.goto("/settings/payment-methods");
   await expect(page.getByRole("heading", { name: "支払い方法" })).toBeVisible();
+  const originalOutbox = await outboxCount(page);
   await page.getByLabel("支払い方法名", { exact: true }).fill("E2E並び替え前");
   await page.getByRole("button", { name: "＋ 追加", exact: true }).click();
   const row = page.locator(".method-item").filter({ has: page.getByLabel("E2E並び替え前の名前", { exact: true }) });
   await expect(row).toBeVisible();
   await row.getByRole("textbox", { name: "E2E並び替え前の名前", exact: true }).fill("E2E並び替え後");
-  await expect(row.getByRole("button", { name: "上へ" })).toBeDisabled();
-  await expect(row.getByText("未保存", { exact: true })).toBeVisible();
-  await row.getByRole("button", { name: "E2E並び替え前の名前を保存" }).click();
-  await expect(page.getByRole("status").filter({ hasText: "名前を保存しました" })).toBeVisible();
-  const updatedRow = page.locator(".method-item").filter({ has: page.getByLabel("E2E並び替え後の名前", { exact: true }) });
-  await updatedRow.getByRole("button", { name: "上へ" }).click();
-  await expect(page.getByRole("status").filter({ hasText: "表示順を保存しました" })).toBeVisible();
+  const editedRow = page.locator(".method-item").filter({ has: page.getByLabel("E2E並び替え後の名前", { exact: true }) });
+  await expect(editedRow.getByText("未保存", { exact: true })).toBeVisible();
+  await editedRow.getByRole("button", { name: "上へ" }).click();
+  await page.getByRole("textbox", { name: "現金の名前", exact: true }).fill("現金を改名");
+  await expect.poll(() => outboxCount(page)).toBe(originalOutbox);
+  await page.getByRole("button", { name: "変更を保存", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "支払い方法の変更を保存しました" })).toBeVisible();
 
   const currentOrder = await page.locator(".method-panel:not(.archive-list) .method-editor input").evaluateAll((inputs) => inputs.map((input) => (input as HTMLInputElement).value));
   expect(currentOrder).toContain("E2E並び替え後");
+  expect(currentOrder).toContain("現金を改名");
   expect(currentOrder.at(-1)).not.toBe("E2E並び替え後");
   await page.reload();
   await expect(page.getByRole("heading", { name: "支払い方法" })).toBeVisible();
@@ -347,7 +354,7 @@ test("saves a renamed method explicitly and keeps its reordered position after r
   expect(homeMethods.indexOf("E2E並び替え後")).toBe(currentOrder.indexOf("E2E並び替え後"));
 });
 
-test("shows failed method saves without clearing an unsaved name", async ({ page }) => {
+test("keeps the full method draft after a failed batch save and allows retry", async ({ page }) => {
   await page.goto("/settings/payment-methods");
   await expect(page.getByRole("heading", { name: "支払い方法" })).toBeVisible();
   const method = page.locator(".method-item").filter({ has: page.getByLabel("現金の名前", { exact: true }) });
@@ -359,22 +366,22 @@ test("shows failed method saves without clearing an unsaved name", async ({ page
       return original.call(this, value, key);
     };
   });
-  await method.getByRole("button", { name: "現金の名前を保存" }).click();
+  await page.getByRole("button", { name: "変更を保存", exact: true }).click();
   await expect(page.locator(".error-banner[role='alert']")).toContainText("E2E simulated save failure");
   await expect(method.getByRole("textbox", { name: "現金の名前", exact: true })).toHaveValue("現金保存失敗テスト");
   await expect(method.getByText("未保存", { exact: true })).toBeVisible();
   page.once("dialog", (dialog) => dialog.accept());
   await page.reload();
   await expect(page.getByRole("textbox", { name: "現金の名前", exact: true })).toHaveValue("現金保存失敗テスト");
-  await page.getByRole("button", { name: "現金の名前を保存" }).click();
+  await page.getByRole("button", { name: "変更を保存", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "現金保存失敗テストの名前", exact: true })).toBeVisible();
 });
 
-test("confirms navigation when a payment method name has unsaved changes", async ({ page }) => {
+test("confirms navigation when payment method edits are unsaved", async ({ page }) => {
   await page.goto("/settings/payment-methods");
   await expect(page.getByRole("heading", { name: "支払い方法" })).toBeVisible();
   await page.getByRole("textbox", { name: "現金の名前", exact: true }).fill("現金の未保存下書き");
-  await expect(page.getByText("未保存の名前があります。", { exact: false })).toBeVisible();
+  await expect(page.getByText("未保存の変更があります", { exact: false })).toBeVisible();
 
   page.once("dialog", async (dialog) => {
     expect(dialog.message()).toContain("変更を破棄して移動しますか？");
@@ -389,6 +396,116 @@ test("confirms navigation when a payment method name has unsaved changes", async
   await expect(page).toHaveURL(/\/payments$/);
   await page.goto("/settings/payment-methods");
   await expect(page.getByRole("textbox", { name: "現金の名前", exact: true })).toHaveValue("現金");
+});
+
+test("warns on navigation and reload while the add-name field is not yet staged", async ({ page }) => {
+  await page.goto("/settings/payment-methods");
+  await expect(page.getByRole("heading", { name: "支払い方法" })).toBeVisible();
+  const originalOutbox = await outboxCount(page);
+  const addName = page.getByRole("textbox", { name: "支払い方法名", exact: true });
+  await addName.fill("E2E追加欄のみ");
+  await expect(page.getByText("入力中の名前はまだ追加されていません", { exact: false })).toBeVisible();
+  await expect(page.getByRole("button", { name: "変更を保存", exact: true })).toBeDisabled();
+
+  page.once("dialog", async (dialog) => {
+    expect(dialog.message()).toContain("変更を破棄して移動しますか？");
+    await dialog.dismiss();
+  });
+  await page.getByRole("link", { name: "設定に戻る" }).click();
+  await expect(page).toHaveURL(/\/settings\/payment-methods$/);
+  await expect(addName).toHaveValue("E2E追加欄のみ");
+
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.reload();
+  await expect(addName).toHaveValue("E2E追加欄のみ");
+  expect(await outboxCount(page)).toBe(originalOutbox);
+
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("link", { name: "設定に戻る" }).click();
+  await expect(page).toHaveURL(/\/settings$/);
+  await page.goto("/settings/payment-methods");
+  await expect(addName).toHaveValue("");
+});
+
+test("cancels individual staged additions while retaining other unsaved edits", async ({ page }) => {
+  await page.goto("/settings/payment-methods");
+  await expect(page.getByRole("heading", { name: "支払い方法" })).toBeVisible();
+  const originalOutbox = await outboxCount(page);
+  await page.getByRole("textbox", { name: "現金の名前", exact: true }).fill("E2E既存編集を維持");
+
+  await page.getByLabel("支払い方法名", { exact: true }).fill("E2E仮追加を取消");
+  await page.getByRole("button", { name: "＋ 追加", exact: true }).click();
+  const added = page.locator(".method-item").filter({ has: page.getByRole("textbox", { name: "E2E仮追加を取消の名前", exact: true }) });
+  await added.getByRole("button", { name: "追加を取り消す" }).click();
+  await expect(page.getByRole("textbox", { name: "E2E仮追加を取消の名前", exact: true })).toHaveCount(0);
+
+  await page.getByLabel("支払い方法名", { exact: true }).fill("E2E仮追加をアーカイブ");
+  await page.getByRole("button", { name: "＋ 追加", exact: true }).click();
+  await page.locator(".method-item").filter({ has: page.getByRole("textbox", { name: "E2E仮追加をアーカイブの名前", exact: true }) }).getByRole("button", { name: "アーカイブ" }).click();
+  const archived = page.locator(".archive-list .method-item").filter({ hasText: "E2E仮追加をアーカイブ" });
+  await archived.getByRole("button", { name: "追加を取り消す" }).click();
+  await expect(archived).toHaveCount(0);
+
+  await expect(page.getByRole("textbox", { name: "現金の名前", exact: true })).toHaveValue("E2E既存編集を維持");
+  await expect(page.getByRole("button", { name: "変更を保存", exact: true })).toBeEnabled();
+  expect(await outboxCount(page)).toBe(originalOutbox);
+  await page.getByRole("button", { name: "変更を保存", exact: true }).click();
+  await expect(page.getByRole("status").filter({ hasText: "支払い方法の変更を保存しました" })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("textbox", { name: "E2E既存編集を維持の名前", exact: true })).toBeVisible();
+  await expect(page.getByText("E2E仮追加を取消")).toHaveCount(0);
+  await expect(page.getByText("E2E仮追加をアーカイブ")).toHaveCount(0);
+});
+
+test("discards staged add, archive and reorder without touching IndexedDB or outbox", async ({ page }) => {
+  await page.goto("/settings/payment-methods");
+  await expect(page.getByRole("heading", { name: "支払い方法" })).toBeVisible();
+  const originalOutbox = await outboxCount(page);
+  const originalOrder = await page.locator(".method-panel:not(.archive-list) .method-editor input").evaluateAll((inputs) => inputs.map((input) => (input as HTMLInputElement).value));
+  await page.getByLabel("支払い方法名", { exact: true }).fill("E2E未確定追加");
+  await page.getByRole("button", { name: "＋ 追加", exact: true }).click();
+  await page.locator(".method-item").filter({ has: page.getByRole("textbox", { name: "現金の名前", exact: true }) }).getByRole("button", { name: "アーカイブ" }).click();
+  await page.locator(".method-item").filter({ has: page.getByRole("textbox", { name: "E2E未確定追加の名前", exact: true }) }).getByRole("button", { name: "上へ" }).click();
+  await expect(page.locator(".archive-list").getByText("現金", { exact: true })).toBeVisible();
+  await expect.poll(() => outboxCount(page)).toBe(originalOutbox);
+  await page.getByRole("button", { name: "変更を破棄", exact: true }).click();
+  await expect(page.getByRole("button", { name: "変更を保存", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "E2E未確定追加の名前", exact: true })).toHaveCount(0);
+  const discardedOrder = await page.locator(".method-panel:not(.archive-list) .method-editor input").evaluateAll((inputs) => inputs.map((input) => (input as HTMLInputElement).value));
+  expect(discardedOrder).toEqual(originalOrder);
+  expect(await outboxCount(page)).toBe(originalOutbox);
+});
+
+test("restores the full draft after browser history navigation", async ({ page }) => {
+  await page.goto("/settings");
+  await page.getByRole("link", { name: "支払い方法", exact: false }).click();
+  await expect(page.getByRole("heading", { name: "支払い方法" })).toBeVisible();
+  await page.getByLabel("支払い方法名", { exact: true }).fill("E2E戻る復元");
+  await page.getByRole("button", { name: "＋ 追加", exact: true }).click();
+  const originalOutbox = await outboxCount(page);
+  await page.evaluate(() => history.back());
+  await expect(page).toHaveURL(/\/settings$/);
+  await page.evaluate(() => history.forward());
+  await expect(page).toHaveURL(/\/settings\/payment-methods$/);
+  await expect(page.getByRole("textbox", { name: "E2E戻る復元の名前", exact: true })).toBeVisible();
+  expect(await outboxCount(page)).toBe(originalOutbox);
+});
+
+test("keeps the mobile save bar above bottom navigation", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/settings/payment-methods");
+  await expect(page.getByRole("textbox", { name: "現金の名前", exact: true })).toBeVisible();
+  await page.getByRole("textbox", { name: "現金の名前", exact: true }).fill("E2Eスマホ編集");
+  const action = page.locator(".method-save-bar");
+  const nav = page.locator(".bottom-nav");
+  await expect(action).toBeVisible();
+  const actionBox = await action.boundingBox();
+  const navBox = await nav.boundingBox();
+  expect(actionBox).not.toBeNull();
+  expect(navBox).not.toBeNull();
+  expect(actionBox!.y + actionBox!.height).toBeLessThanOrEqual(navBox!.y);
+  await expect(page.getByRole("button", { name: "変更を保存", exact: true })).toBeInViewport();
+  await expect(page.getByRole("button", { name: "変更を破棄", exact: true })).toBeInViewport();
 });
 
 test("blocks navigation while a payment method save is still pending", async ({ page }) => {
@@ -418,8 +535,8 @@ test("blocks navigation while a payment method save is still pending", async ({ 
   });
 
   try {
-    await page.getByRole("button", { name: "現金の名前を保存" }).click();
-    await expect(page.getByText("名前の保存中…", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "変更を保存", exact: true }).click();
+    await expect(page.getByText("変更の保存中…", { exact: true })).toBeVisible();
 
     page.once("dialog", async (dialog) => {
       expect(dialog.type()).toBe("alert");
@@ -433,7 +550,7 @@ test("blocks navigation while a payment method save is still pending", async ({ 
     await page.evaluate(() => (window as Window & { releaseMethodLock?: () => void }).releaseMethodLock?.());
   }
 
-  await expect(page.getByRole("status").filter({ hasText: "名前を保存しました" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "支払い方法の変更を保存しました" })).toBeVisible();
   await page.getByRole("link", { name: "履歴", exact: true }).click();
   await expect(page).toHaveURL(/\/payments$/);
 });
