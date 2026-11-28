@@ -9,6 +9,7 @@ import type {
   UserSettings,
 } from "./types";
 import { defaultPaymentMethods } from "./default-payment-methods";
+import { paymentMethodDrafts, type PaymentMethodDraft } from "./payment-method-draft";
 import { parseSyncPullResponse, parseSyncPushResponse } from "./sync";
 import type { PaymentExportData } from "./payment-export";
 
@@ -532,6 +533,114 @@ function notifyPaymentMethodUpdates(methods: PaymentMethod[]) {
   if (methods.length === 0) return;
   notifyOutboxChanged();
   methods.forEach((method) => notifyLocalDataChanged({ kind: "paymentMethods", entityId: method.id, source: "local" }));
+}
+
+/**
+ * Commit the complete editor draft atomically with its outbox entries. The
+ * snapshot is the version the user started editing, not a cache of current DB
+ * values. Unedited fields retain their latest versions; edited stale records
+ * are rejected instead of silently overwriting a remote sync.
+ */
+export function commitPaymentMethodChanges(snapshot: PaymentMethod[], draft: PaymentMethodDraft[]) {
+  const baseline = paymentMethodDrafts(snapshot);
+  const baselineById = new Map(snapshot.map((method) => [method.id, method]));
+  const baselinePositions = new Map(baseline.map((method, index) => [method.id, index]));
+  const existingDraft = draft.filter((method) => baselineById.has(method.id));
+  const existingDraftPositions = new Map(existingDraft.map((method, index) => [method.id, index]));
+  const draftPositions = new Map(draft.map((method, index) => [method.id, index]));
+  if (baselineById.size !== snapshot.length || draftPositions.size !== draft.length ||
+    snapshot.some((method) => !draftPositions.has(method.id))) {
+    return Promise.reject(new Error("下書きが不正です。画面を再読み込みしてください。"));
+  }
+  if (draft.some((method) => !method.name.trim() || method.name.trim().length > 40)) {
+    return Promise.reject(new Error("支払い方法名は1〜40文字で入力してください。"));
+  }
+  if (draft.some((method) => !baselineById.has(method.id) && !method.id.startsWith("draft:"))) {
+    return Promise.reject(new Error("追加された支払い方法の識別子が不正です。"));
+  }
+  const locallyModified = new Set(draft.filter((method) => {
+    const previous = baselineById.get(method.id);
+    return previous && (previous.name !== method.name.trim() || previous.isActive !== method.isActive ||
+      baselinePositions.get(method.id) !== existingDraftPositions.get(method.id));
+  }).map((method) => method.id));
+  const orderingChanged = draft.some((method, index) => {
+    const previous = baselineById.get(method.id);
+    return !previous || previous.isActive !== method.isActive || baselinePositions.get(method.id) !== index;
+  });
+
+  return runWriteTransaction<{ changed: PaymentMethod[]; all: PaymentMethod[] }>(["paymentMethods", "outbox"], (transaction, complete, fail) => {
+    const store = transaction.objectStore("paymentMethods");
+    const request = store.getAll();
+    request.onsuccess = () => {
+      try {
+        const current = request.result as PaymentMethod[];
+        const currentById = new Map(current.map((method) => [method.id, method]));
+        if (orderingChanged && current.some((method) => !baselineById.has(method.id))) {
+          throw new Error("編集中に別の支払い方法が追加されました。下書きは保持されています。必要な内容を控え、『変更を破棄』で最新状態を読み込んで編集し直してください。");
+        }
+        for (const previous of snapshot) {
+          const latest = currentById.get(previous.id);
+          if (!latest || (latest.deletedAt !== previous.deletedAt && locallyModified.has(previous.id)) ||
+            (locallyModified.has(previous.id) && latest.updatedAt !== previous.updatedAt) ||
+            (orderingChanged && (latest.sortOrder !== previous.sortOrder || latest.isActive !== previous.isActive))) {
+            throw new Error("編集中に別の変更が反映されました。下書きは保持されています。必要な内容を控え、『変更を破棄』で最新状態を読み込んで編集し直してください。");
+          }
+          const deletedDraft = draft.find((method) => method.id === previous.id);
+          if (previous.deletedAt && (deletedDraft?.isActive || deletedDraft?.name !== previous.name)) {
+            throw new Error("削除済みの支払い方法は編集・再表示できません。");
+          }
+        }
+
+        const nextById = new Map(currentById);
+        const resolvedIds = new Map<string, string>();
+        let nextTime = Math.max(Date.now(), ...current.map((method) => (Date.parse(method.updatedAt) || 0) + 1));
+        for (const method of draft) {
+          const previous = baselineById.get(method.id);
+          if (!previous) {
+            const id = uuid();
+            resolvedIds.set(method.id, id);
+            const timestamp = new Date(nextTime++).toISOString();
+            nextById.set(id, { id, name: method.name.trim(), isActive: method.isActive, sortOrder: 0,
+              createdAt: timestamp, updatedAt: timestamp, deletedAt: null });
+          } else if (locallyModified.has(method.id)) {
+            const latest = currentById.get(method.id)!;
+            nextById.set(method.id, { ...latest, name: method.name.trim(), isActive: method.isActive });
+          }
+        }
+
+        if (orderingChanged) {
+          const desiredIds = draft.map((method) => resolvedIds.get(method.id) ?? method.id);
+          const draftIdSet = new Set(desiredIds);
+          const desired = desiredIds.map((id) => nextById.get(id)!);
+          const newFromSync = current.filter((method) => !draftIdSet.has(method.id)).sort(comparePaymentMethods);
+          const isActive = (method: PaymentMethod) => method.isActive && !method.deletedAt;
+          const ordered = [
+            ...desired.filter(isActive), ...newFromSync.filter(isActive),
+            ...desired.filter((method) => !isActive(method)), ...newFromSync.filter((method) => !isActive(method)),
+          ];
+          ordered.forEach((method, sortOrder) => nextById.set(method.id, { ...method, sortOrder }));
+        }
+
+        const changed: PaymentMethod[] = [];
+        for (const [id, method] of nextById) {
+          const previous = currentById.get(id);
+          if (previous && previous.name === method.name && previous.isActive === method.isActive && previous.sortOrder === method.sortOrder) continue;
+          const updated = previous ? { ...method, updatedAt: new Date(nextTime++).toISOString() } : method;
+          store.put(updated);
+          addOutboxOperation(transaction, "PAYMENT_METHOD_UPSERT", id, updated);
+          changed.push(updated);
+          nextById.set(id, updated);
+        }
+        complete({ changed, all: [...nextById.values()].sort(comparePaymentMethods) });
+      } catch (error) {
+        fail(error);
+      }
+    };
+    request.onerror = () => fail(request.error ?? new Error("支払い方法の取得に失敗しました。"));
+  }).then(({ changed, all }) => {
+    notifyPaymentMethodUpdates(changed);
+    return all;
+  });
 }
 
 /** Read the newest version inside the write transaction, never a stale UI snapshot. */

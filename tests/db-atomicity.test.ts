@@ -21,6 +21,7 @@ import {
   savePayment,
   savePaymentMethod,
   addPaymentMethod,
+  commitPaymentMethodChanges,
   renamePaymentMethod,
   movePaymentMethod,
   setPaymentMethodActive,
@@ -31,6 +32,7 @@ import {
   subscribeToLocalDataChanges,
   trySync,
 } from "../src/lib/db";
+import { paymentMethodDraftChangeCount, paymentMethodDrafts } from "../src/lib/payment-method-draft";
 import type { Payment, PaymentMethod } from "../src/lib/types";
 import { createPayment } from "../src/lib/payment";
 
@@ -337,6 +339,124 @@ describe("IndexedDB entity/outbox atomicity", () => {
     await expect(setPaymentMethodActive(tombstoned.id, true)).rejects.toThrow("支払い方法が見つかりません");
     expect((await listPaymentMethods(true)).find((method) => method.id === tombstoned.id)).toEqual(tombstoned);
     expect((await listPaymentMethods()).find((method) => method.id === tombstoned.id)).toBeUndefined();
+  });
+
+  it("stages mixed payment method edits without any writes, then commits them together", async () => {
+    const first = await addPaymentMethod("一括変更A");
+    const second = await addPaymentMethod("一括変更B");
+    const snapshot = await listPaymentMethods(true);
+    const originalOutbox = await listOutbox();
+    const draft = paymentMethodDrafts(snapshot);
+    const firstIndex = draft.findIndex((method) => method.id === first.id);
+    const secondIndex = draft.findIndex((method) => method.id === second.id);
+    draft[firstIndex] = { ...draft[firstIndex], name: "一括変更A後" };
+    draft[secondIndex] = { ...draft[secondIndex], isActive: false };
+    const moved = draft.splice(firstIndex, 1)[0];
+    draft.unshift(moved);
+    draft.splice(draft.findIndex((method) => method.id === second.id), 1);
+    draft.push({ id: second.id, name: "一括変更B後", isActive: false });
+    draft.splice(1, 0, { id: "draft:new-method", name: "一括追加", isActive: true });
+
+    expect(paymentMethodDraftChangeCount(snapshot, draft)).toBeGreaterThan(0);
+    expect(await listPaymentMethods(true)).toEqual(snapshot);
+    expect(await listOutbox()).toEqual(originalOutbox);
+
+    const all = await commitPaymentMethodChanges(snapshot, draft);
+    const updatedFirst = all.find((method) => method.id === first.id)!;
+    const updatedSecond = all.find((method) => method.id === second.id)!;
+    const created = all.find((method) => method.name === "一括追加")!;
+    expect(updatedFirst.name).toBe("一括変更A後");
+    expect(updatedSecond.name).toBe("一括変更B後");
+    expect(updatedSecond.isActive).toBe(false);
+    expect(created.id).not.toBe("draft:new-method");
+    expect(created.id).toBeTruthy();
+    expect(all.filter((method) => method.isActive && !method.deletedAt).map((method) => method.id).slice(0, 2)).toEqual([first.id, created.id]);
+    expect(new Set(all.map((method) => method.sortOrder)).size).toBe(all.length);
+    const addedOutbox = (await listOutbox()).filter((entry) => !originalOutbox.some((original) => original.id === entry.id));
+    expect(addedOutbox.filter((entry) => entry.entityId === first.id)).toHaveLength(1);
+    expect(addedOutbox.filter((entry) => entry.entityId === second.id)).toHaveLength(1);
+    expect(addedOutbox.filter((entry) => entry.entityId === created.id)).toHaveLength(1);
+    expect((await listPaymentMethods(true)).find((method) => method.id === created.id)).toEqual(created);
+  });
+
+  it("rolls back every batched method and outbox operation when the second outbox write fails", async () => {
+    const first = await addPaymentMethod("一括失敗A");
+    const second = await addPaymentMethod("一括失敗B");
+    const snapshot = await listPaymentMethods(true);
+    const beforeOutbox = await listOutbox();
+    const draft = paymentMethodDrafts(snapshot).map((method) => method.id === first.id
+      ? { ...method, name: "保存されないA" }
+      : method.id === second.id ? { ...method, name: "保存されないB" } : method);
+    const originalAdd = IDBObjectStore.prototype.add;
+    let writes = 0;
+    const spy = vi.spyOn(IDBObjectStore.prototype, "add").mockImplementation(function (this: IDBObjectStore, value: unknown, key?: IDBValidKey) {
+      if (this.name === "outbox" && ++writes === 2) throw new Error("batch outbox write failed");
+      return originalAdd.call(this, value, key);
+    });
+    try {
+      await expect(commitPaymentMethodChanges(snapshot, draft)).rejects.toThrow("batch outbox write failed");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await listPaymentMethods(true)).toEqual(snapshot);
+    expect(await listOutbox()).toEqual(beforeOutbox);
+  });
+
+  it("rejects a conflicting stale draft but preserves unrelated remote changes", async () => {
+    const first = await addPaymentMethod("競合対象A");
+    const second = await addPaymentMethod("競合対象B");
+    const snapshot = await listPaymentMethods(true);
+    const draft = paymentMethodDrafts(snapshot).map((method) => method.id === first.id ? { ...method, name: "下書きA" } : method);
+    const changed = await renamePaymentMethod(first.id, "同期後A");
+    const beforeOutbox = await listOutbox();
+    await expect(commitPaymentMethodChanges(snapshot, draft)).rejects.toThrow("別の変更");
+    expect((await listPaymentMethods(true)).find((method) => method.id === first.id)?.name).toBe(changed.name);
+    expect(await listOutbox()).toEqual(beforeOutbox);
+
+    const fresh = await listPaymentMethods(true);
+    const nonConflicting = paymentMethodDrafts(fresh).map((method) => method.id === first.id ? { ...method, name: "保存できるA" } : method);
+    await renamePaymentMethod(second.id, "別端末B");
+    const saved = await commitPaymentMethodChanges(fresh, nonConflicting);
+    expect(saved.find((method) => method.id === first.id)?.name).toBe("保存できるA");
+    expect(saved.find((method) => method.id === second.id)?.name).toBe("別端末B");
+  });
+
+  it("does not reorder a new remote method using an outdated draft", async () => {
+    const snapshot = await listPaymentMethods(true);
+    const draft = paymentMethodDrafts(snapshot);
+    const lastActive = [...draft].reverse().find((method) => method.isActive)!;
+    draft.splice(draft.findIndex((method) => method.id === lastActive.id), 1);
+    draft.unshift(lastActive);
+    const remoteAdded = await addPaymentMethod("他端末の新規追加");
+    const current = await listPaymentMethods(true);
+    const beforeOutbox = await listOutbox();
+
+    await expect(commitPaymentMethodChanges(snapshot, draft)).rejects.toThrow("別の支払い方法が追加");
+    expect(await listPaymentMethods(true)).toEqual(current);
+    expect((await listPaymentMethods(true)).find((method) => method.id === remoteAdded.id)?.sortOrder).toBe(remoteAdded.sortOrder);
+    expect(await listOutbox()).toEqual(beforeOutbox);
+  });
+
+  it("avoids redundant writes and advances timestamps across rapid batch commits", async () => {
+    const created = await addPaymentMethod("一括連続A");
+    const baseline = await listPaymentMethods(true);
+    const beforeOutbox = (await listOutbox()).length;
+    await commitPaymentMethodChanges(baseline, paymentMethodDrafts(baseline));
+    expect((await listOutbox()).length).toBe(beforeOutbox);
+    const renamed = await commitPaymentMethodChanges(baseline, paymentMethodDrafts(baseline).map((method) => method.id === created.id ? { ...method, name: "一括連続B" } : method));
+    const renamedMethod = renamed.find((method) => method.id === created.id)!;
+    const updated = await commitPaymentMethodChanges(renamed, paymentMethodDrafts(renamed).map((method) => method.id === created.id ? { ...method, name: "一括連続C" } : method));
+    expect(Date.parse(renamedMethod.updatedAt)).toBeGreaterThan(Date.parse(created.updatedAt));
+    expect(Date.parse(updated.find((method) => method.id === created.id)!.updatedAt)).toBeGreaterThan(Date.parse(renamedMethod.updatedAt));
+  });
+
+  it("refuses to restore tombstoned records through a batch draft", async () => {
+    const snapshot = await listPaymentMethods(true);
+    const tombstone = snapshot.find((method) => method.id === "tombstoned-payment-method")!;
+    expect(tombstone.deletedAt).not.toBeNull();
+    const draft = paymentMethodDrafts(snapshot).map((method) => method.id === tombstone.id ? { ...method, isActive: true } : method);
+    await expect(commitPaymentMethodChanges(snapshot, draft)).rejects.toThrow("再表示できません");
+    expect((await listPaymentMethods(true)).find((method) => method.id === tombstone.id)).toEqual(tombstone);
   });
 
   it("does not push local data before migration confirmation", async () => {
