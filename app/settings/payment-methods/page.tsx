@@ -26,7 +26,7 @@ export default function PaymentMethodsPage() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const latestRefresh = useRef(0);
   const operationInFlight = useRef(false);
-  const { setIsBlocked, setDiscardHandler } = useNavigationBlocker();
+  const { setIsBlocked, setBusy, setDiscardHandler } = useNavigationBlocker();
 
   const activeMethods = useMemo(() => methods.filter((method) => method.isActive && !method.deletedAt), [methods]);
   const archivedMethods = useMemo(() => methods.filter((method) => !method.isActive || method.deletedAt), [methods]);
@@ -63,6 +63,8 @@ export default function PaymentMethodsPage() {
     setIsBlocked(hasUnsavedChanges);
     return () => setIsBlocked(false);
   }, [hasUnsavedChanges, setIsBlocked]);
+
+  useEffect(() => () => setBusy(false), [setBusy]);
 
   useEffect(() => {
     setDiscardHandler(() => {
@@ -119,6 +121,7 @@ export default function PaymentMethodsPage() {
   async function runOperation(label: string, successText: string, action: () => Promise<unknown>) {
     if (operationInFlight.current) return false;
     operationInFlight.current = true;
+    setBusy(true);
     setPending(label);
     setNotice(null);
     try {
@@ -131,6 +134,7 @@ export default function PaymentMethodsPage() {
       return false;
     } finally {
       operationInFlight.current = false;
+      setBusy(false);
       setPending(null);
     }
   }

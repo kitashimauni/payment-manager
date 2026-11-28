@@ -391,6 +391,53 @@ test("confirms navigation when a payment method name has unsaved changes", async
   await expect(page.getByRole("textbox", { name: "現金の名前", exact: true })).toHaveValue("現金");
 });
 
+test("blocks navigation while a payment method save is still pending", async ({ page }) => {
+  await page.goto("/settings/payment-methods");
+  await expect(page.getByRole("heading", { name: "支払い方法" })).toBeVisible();
+  await page.getByRole("textbox", { name: "現金の名前", exact: true }).fill("E2E保存待ち現金");
+
+  // Keep a real IndexedDB write transaction active, so the following rename
+  // cannot commit until the test explicitly releases its transaction lock.
+  await page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const open = indexedDB.open("payment-manager-local");
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const transaction = db.transaction(["paymentMethods", "outbox"], "readwrite");
+    const store = transaction.objectStore("paymentMethods");
+    let holding = true;
+    (window as Window & { releaseMethodLock?: () => void }).releaseMethodLock = () => { holding = false; };
+    const keepAlive = () => {
+      const read = store.get("default-method-0");
+      read.onsuccess = () => { if (holding) keepAlive(); };
+    };
+    transaction.oncomplete = () => db.close();
+    transaction.onabort = () => db.close();
+    keepAlive();
+  });
+
+  try {
+    await page.getByRole("button", { name: "現金の名前を保存" }).click();
+    await expect(page.getByText("名前の保存中…", { exact: true })).toBeVisible();
+
+    page.once("dialog", async (dialog) => {
+      expect(dialog.type()).toBe("alert");
+      expect(dialog.message()).toContain("保存処理中");
+      expect(dialog.message()).not.toContain("破棄");
+      await dialog.accept();
+    });
+    await page.getByRole("link", { name: "履歴", exact: true }).click();
+    await expect(page).toHaveURL(/\/settings\/payment-methods$/);
+  } finally {
+    await page.evaluate(() => (window as Window & { releaseMethodLock?: () => void }).releaseMethodLock?.());
+  }
+
+  await expect(page.getByRole("status").filter({ hasText: "名前を保存しました" })).toBeVisible();
+  await page.getByRole("link", { name: "履歴", exact: true }).click();
+  await expect(page).toHaveURL(/\/payments$/);
+});
+
 test("does not offer restoration for a deleted payment method", async ({ page }) => {
   await page.goto("/settings/payment-methods");
   await expect(page.getByRole("heading", { name: "支払い方法" })).toBeVisible();
