@@ -12,6 +12,8 @@ async function registerPayment(page: Page, amount: string, title: string, method
   await page.getByLabel("名目（任意）").fill(title);
   await page.getByRole("button", { name: method, exact: true }).click();
   await page.getByRole("button", { name: "支払い登録", exact: true }).click();
+  // The submission is async: wait for the form reset before starting another entry.
+  await expect(page.getByLabel("金額", { exact: true })).toHaveValue("");
   await expect(page.getByRole("status")).toContainText("登録しました");
 }
 
@@ -65,6 +67,8 @@ test("supports payment registration, editing, and logical deletion", async ({ pa
 });
 
 test("keeps categories independent from groups across recording, search, bulk edit and archival", async ({ page }) => {
+  // This checks a complete multi-screen workflow and exceeds the default 30s on CI.
+  test.setTimeout(120_000);
   await page.goto("/settings");
   await page.getByRole("link", { name: "カテゴリ" }).click();
   await expect(page.getByRole("heading", { name: "カテゴリの管理" })).toBeVisible();
