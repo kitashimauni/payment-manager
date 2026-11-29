@@ -9,6 +9,7 @@ import { PaymentList } from "@/components/payment-list";
 import { Toast } from "@/components/toast";
 import { OfflineAwareLink } from "@/components/offline-aware-link";
 import { warmOfflineRoutes } from "@/lib/pwa";
+import { isPaymentVisible } from "@/lib/payment-search";
 
 export default function GroupDetailPage() {
   const params = useParams<{ id: string }>();
@@ -62,6 +63,7 @@ export default function GroupDetailPage() {
   }, [params.id]);
 
   const total = useMemo(() => payments.reduce((sum, payment) => sum + payment.amount, 0), [payments]);
+  const visiblePayments = useMemo(() => payments.filter((payment) => isPaymentVisible(payment)), [payments]);
 
   async function toggleCurrent() {
     if (!settings) return;
@@ -94,7 +96,8 @@ export default function GroupDetailPage() {
     <div className="page-header"><div><div className="eyebrow">Group detail</div><h1>{group.name}</h1><p className="lede">このグループに所属する支払いです。</p></div><button className="secondary-button" type="button" onClick={() => void toggleCurrent()}>{settings?.currentGroupId === group.id ? "Current Groupを解除" : "Current Groupに設定"}</button></div>
     <div className="panel" style={{ marginBottom: 16 }}><div className="group-add" style={{ marginBottom: 0 }}><input className="text-input" value={groupName} onChange={(event) => setGroupName(event.target.value.slice(0, 80))} maxLength={80} aria-label="グループ名" /><button className="secondary-button" type="button" onClick={() => void rename()}>名前を変更</button></div></div>
     <div className="total-card"><div><div className="eyebrow">Total</div><p className="total-amount">{formatYen(total)}</p></div><span className="total-count">{payments.length}件</span></div>
-    <PaymentList payments={payments} paymentMethods={methods} groups={[group]} emptyMessage="このグループの支払いはまだありません。" />
+    <p className="helper-text secret-help">合計額・件数にはシークレット支払いも含まれます。下の一覧は通常の支払い{visiblePayments.length}件のみ表示しています。</p>
+    <PaymentList payments={visiblePayments} paymentMethods={methods} groups={[group]} emptyMessage="表示できる支払いはありません。" />
     <div style={{ marginTop: 24, textAlign: "right" }}><button className="small-button" type="button" onClick={() => void remove()}>グループを削除</button></div>
     {toast ? <Toast message={toast} /> : null}
   </div>;

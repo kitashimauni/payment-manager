@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 
 async function openHome(page: Page) {
   await page.goto("/");
@@ -61,6 +62,86 @@ test("supports payment registration, editing, and logical deletion", async ({ pa
   await page.getByRole("button", { name: "削除", exact: true }).click();
   await expect(page).toHaveURL(/\/payments$/);
   await expect(page.locator(".payment-row").filter({ hasText: "E2Eランチ編集" })).toHaveCount(0);
+});
+
+test("hides secret payments from recent history, search and group lists while retaining totals", async ({ page }) => {
+  await page.goto("/groups");
+  await page.getByLabel("グループ名").fill("E2Eシークレットグループ");
+  await page.getByRole("button", { name: "＋ 作成", exact: true }).click();
+  await page.getByRole("button", { name: "現在のグループにする", exact: true }).click();
+
+  await page.getByRole("link", { name: "記録", exact: true }).click();
+  await registerPayment(page, "1000", "E2E通常支払い");
+  await page.getByLabel("シークレット支払いとして登録").check();
+  await registerPayment(page, "3300", "E2E秘密支払い");
+  await expect(page.getByLabel("シークレット支払いとして登録")).not.toBeChecked();
+  await expect(page.locator(".side-stack .payment-row").filter({ hasText: "E2E通常支払い" })).toHaveCount(1);
+  await expect(page.locator(".side-stack .payment-row").filter({ hasText: "E2E秘密支払い" })).toHaveCount(0);
+
+  await page.getByRole("link", { name: "グループ", exact: true }).click();
+  await page.locator('a[href^="/groups/"]').filter({ hasText: "E2Eシークレットグループ" }).click();
+  await expect(page.locator(".total-card")).toContainText("￥4,300");
+  await expect(page.locator(".total-count")).toHaveText("2件");
+  await expect(page.locator(".payment-list .payment-row").filter({ hasText: "E2E秘密支払い" })).toHaveCount(0);
+
+  await page.getByRole("link", { name: "履歴", exact: true }).click();
+  await expect(page.locator(".summary-metric-primary")).toContainText("￥4,300");
+  await expect(page.getByText("支払い件数", { exact: true })).toBeVisible();
+  await expect(page.locator(".search-result")).toContainText("集計対象は2件");
+  await expect(page.locator(".payment-row").filter({ hasText: "E2E秘密支払い" })).toHaveCount(0);
+  await page.getByLabel("名目で検索").fill("E2E秘密支払い");
+  await expect(page.locator(".search-result strong")).toHaveText("0");
+
+  await page.getByLabel("シークレットを表示").check();
+  await expect(page.locator(".payment-row").filter({ hasText: "E2E秘密支払い" })).toContainText("シークレット");
+  await expect(page.locator(".search-result strong")).toHaveText("1");
+  await page.getByRole("button", { name: "条件をクリア" }).click();
+  await page.getByLabel("表示中を全選択").check();
+  await expect(page.locator(".bulk-count")).toHaveText("2件選択");
+  await page.getByLabel("シークレットを表示").uncheck();
+  await expect(page.locator(".bulk-count")).toHaveText("1件選択");
+  await page.getByRole("link", { name: "設定", exact: true }).click();
+  await page.goBack();
+  await expect(page.getByLabel("シークレットを表示")).not.toBeChecked();
+  await page.reload();
+  await expect(page.getByLabel("シークレットを表示")).not.toBeChecked();
+
+  await page.getByLabel("シークレットを表示").check();
+  await page.locator(".payment-row").filter({ hasText: "E2E秘密支払い" }).click();
+  await expect(page.getByLabel("シークレット支払い", { exact: true })).toBeChecked();
+  await page.getByLabel("シークレット支払い", { exact: true }).uncheck();
+  await page.getByRole("button", { name: "変更を保存", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("変更を保存しました");
+  await page.getByRole("link", { name: "履歴に戻る" }).click();
+  await expect(page.getByLabel("シークレットを表示")).not.toBeChecked();
+  await expect(page.locator(".payment-row").filter({ hasText: "E2E秘密支払い" })).toHaveCount(1);
+});
+
+test("exports secret payments to JSON, but CSV only when separately opted in", async ({ page }) => {
+  await openHome(page);
+  await registerPayment(page, "600", "E2E一般CSV");
+  await page.getByLabel("シークレット支払いとして登録").check();
+  await registerPayment(page, "700", "E2E秘密CSV");
+  await page.getByRole("link", { name: "設定", exact: true }).click();
+  await expect(page.getByLabel("CSVにシークレットを含める")).not.toBeChecked();
+
+  const csvDownload = page.waitForEvent("download");
+  await page.getByRole("button", { name: "CSVをダウンロード", exact: true }).click();
+  const csv = await readFile(await (await csvDownload).path(), "utf8");
+  expect(csv).toContain("E2E一般CSV");
+  expect(csv).not.toContain("E2E秘密CSV");
+
+  const jsonDownload = page.waitForEvent("download");
+  await page.getByRole("button", { name: "JSONをダウンロード", exact: true }).click();
+  const json = JSON.parse(await readFile(await (await jsonDownload).path(), "utf8"));
+  expect(json.payments).toEqual(expect.arrayContaining([expect.objectContaining({ title: "E2E秘密CSV", isSecret: true })]));
+
+  await page.getByLabel("CSVにシークレットを含める").check();
+  const optedInDownload = page.waitForEvent("download");
+  await page.getByRole("button", { name: "CSVをダウンロード", exact: true }).click();
+  const optedInCsv = await readFile(await (await optedInDownload).path(), "utf8");
+  expect(optedInCsv).toContain("E2E秘密CSV");
+  expect(optedInCsv).toContain('"isSecret"');
 });
 
 test("keeps the amount field unfocused until explicitly selected on the record tab", async ({ page }) => {

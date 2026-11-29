@@ -75,6 +75,9 @@ function paymentChange(type: "PAYMENT_UPSERT" | "PAYMENT_DELETE", entityId: stri
       amount: positiveInteger(payload.amount, "change.payload.amount"),
       paymentMethodId: stringValue(payload.paymentMethodId, "change.payload.paymentMethodId"),
       title: nullableString(payload.title, "change.payload.title", 200),
+      // Preserve absence for pre-secret server payloads so remote apply can
+      // retain an existing local flag; truly new legacy records default false.
+      ...(payload.isSecret === undefined ? {} : { isSecret: booleanValue(payload.isSecret, "change.payload.isSecret") }),
       groupId: nullableString(payload.groupId, "change.payload.groupId"),
       paidAt: isoDate(payload.paidAt, "change.payload.paidAt"),
     },

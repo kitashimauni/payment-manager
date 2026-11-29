@@ -34,6 +34,7 @@ export default function PaymentsPage() {
   const [groups, setGroups] = useState<Group[]>([]);
   const [methods, setMethods] = useState<PaymentMethod[]>([]);
   const [filters, setFilters] = useState<PaymentSearchFilters>(DEFAULT_PAYMENT_SEARCH_FILTERS);
+  const [showSecrets, setShowSecrets] = useState(false);
   const [summaryPeriodMode, setSummaryPeriodMode] = useState<SummaryPeriodMode>("current");
   const [summaryReferenceDate, setSummaryReferenceDate] = useState(() => new Date());
   const [customSummaryPeriod, setCustomSummaryPeriod] = useState<SummaryPeriod>(() => getMonthPeriod(summaryReferenceDate));
@@ -54,6 +55,17 @@ export default function PaymentsPage() {
   useEffect(() => {
     void refresh();
     return subscribeToLocalDataChanges(() => void refresh());
+  }, []);
+
+  useEffect(() => {
+    // Browser back/forward navigation must never restore the temporary reveal state.
+    const hideSecrets = () => setShowSecrets(false);
+    window.addEventListener("popstate", hideSecrets);
+    window.addEventListener("pageshow", hideSecrets);
+    return () => {
+      window.removeEventListener("popstate", hideSecrets);
+      window.removeEventListener("pageshow", hideSecrets);
+    };
   }, []);
 
   useEffect(() => {
@@ -78,7 +90,8 @@ export default function PaymentsPage() {
     setCustomSummaryPeriod((current) => ({ ...current, [key]: value }));
   }
 
-  const filtered = useMemo(() => filterPayments(payments, filters), [filters, payments]);
+  const filtered = useMemo(() => filterPayments(payments, filters, { includeSecrets: showSecrets }), [filters, payments, showSecrets]);
+  const visiblePaymentCount = useMemo(() => payments.filter((payment) => !payment.isSecret).length, [payments]);
   const hasActiveFilters = isPaymentSearchActive(filters);
   const invalidMinAmount = !isPaymentAmountFilterValid(filters.minAmount);
   const invalidMaxAmount = !isPaymentAmountFilterValid(filters.maxAmount);
@@ -223,7 +236,9 @@ export default function PaymentsPage() {
             </select>
           </label>
         </div>
-        <div className="search-result" aria-live="polite"><span><strong>{filtered.length}</strong>件</span><span>{hasActiveFilters ? `全${payments.length}件から絞り込み中` : "すべての履歴"}</span></div>
+        <label className="secret-option secret-history-toggle" htmlFor="show-secret-payments"><input id="show-secret-payments" type="checkbox" checked={showSecrets} onChange={(event) => setShowSecrets(event.target.checked)} />シークレットを表示</label>
+        <p className="helper-text secret-help">通常はシークレット支払いを履歴・検索結果から隠します。この表示設定は画面を開き直すと解除されます。</p>
+        <div className="search-result" aria-live="polite"><span><strong>{filtered.length}</strong>件表示</span><span>{hasActiveFilters ? `表示対象${showSecrets ? payments.length : visiblePaymentCount}件から絞り込み中` : `表示対象${showSecrets ? payments.length : visiblePaymentCount}件（集計対象は${payments.length}件）`}</span></div>
       </section>
       <section className="panel bulk-panel" aria-labelledby="payment-bulk-heading">
         <div className="panel-heading bulk-panel-heading"><div><h2 id="payment-bulk-heading">まとめて操作</h2><p className="helper-text">現在表示されている履歴だけが対象です。</p></div><strong className="bulk-count">{selectedVisibleIds.length}件選択</strong></div>
@@ -245,7 +260,7 @@ export default function PaymentsPage() {
       </section>
       <section className="panel summary-panel" aria-labelledby="payment-summary-heading">
         <div className="panel-heading summary-panel-heading">
-          <div><h2 id="payment-summary-heading">支払い集計</h2><p className="helper-text summary-description">期間ごとの支出と内訳を確認できます。</p></div>
+          <div><h2 id="payment-summary-heading">支払い集計</h2><p className="helper-text summary-description">期間ごとの支出と内訳を確認できます。</p><p className="helper-text secret-help">集計はシークレット支払いを含む全件が対象です。非表示の支払いが合計額・件数・内訳から推測される場合があります。</p></div>
         </div>
         <div className="filter-bar summary-period-switcher" role="group" aria-label="集計期間">
           {([["current", "今月"], ["previous", "前月"], ["custom", "任意期間"]] as const).map(([mode, label]) => <button key={mode} className={summaryPeriodMode === mode ? "filter-chip active" : "filter-chip"} type="button" aria-pressed={summaryPeriodMode === mode} onClick={() => setSummaryPeriodMode(mode)}>{label}</button>)}

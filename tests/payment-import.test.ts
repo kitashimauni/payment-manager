@@ -51,6 +51,7 @@ function payment(id: string, overrides: Partial<Payment> = {}): Payment {
     createdAt: timestamp,
     updatedAt: timestamp,
     deletedAt: null,
+    isSecret: false,
     ...overrides,
   };
 }
@@ -96,6 +97,7 @@ describe("payment backup import", () => {
     expect(parsePaymentBackup({ ...backup(), payments: [{ ...backup().payments[0], groupId: "missing-group" }] }).ok).toBe(false);
     expect(parsePaymentBackup({ ...backup(), payments: [{ ...backup().payments[0], paymentMethodId: "missing-method" }] }).ok).toBe(false);
     expect(parsePaymentBackup({ ...backup(), groups: [group, group] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...backup(), payments: [{ ...backup().payments[0], isSecret: "true" }] }).ok).toBe(false);
   });
 
   it("migrates the legacy v1 payment-only snapshot with restorable references", async () => {
@@ -140,6 +142,27 @@ describe("payment backup import", () => {
     expect(new Set(changes)).toEqual(new Set(["groups:import-group", "paymentMethods:import-method", "payments:import-payment", "settings:local"]));
 
     unsubscribe();
+  });
+
+  it("preserves secret status when importing a JSON backup and normalizes older backups to false", async () => {
+    const secret = payment("secret-import", { isSecret: true });
+    const parsed = parsePaymentBackup(backup({
+      payments: [{ ...secret, groupName: group.name, paymentMethodName: paymentMethod.name }],
+    }));
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) throw new Error(parsed.error);
+    await importPaymentBackup(parsed.data);
+    expect(await getPayment(secret.id)).toMatchObject({ id: secret.id, isSecret: true });
+    expect((await listOutbox()).some((entry) => entry.entityId === secret.id && (entry.payload as Payment).isSecret === true)).toBe(true);
+
+    const previous = legacyBackup({ id: "pre-secret-import" });
+    const { isSecret: _isSecret, ...oldPayment } = previous.payments[0];
+    const parsedOld = parsePaymentBackup({ ...previous, payments: [oldPayment] });
+    expect(parsedOld.ok).toBe(true);
+    if (!parsedOld.ok) throw new Error(parsedOld.error);
+    expect(parsedOld.data.payments[0].isSecret).toBe(false);
+    await importPaymentBackup(parsedOld.data);
+    expect(await getPayment("pre-secret-import")).toMatchObject({ isSecret: false });
   });
 
   it("keeps a newer local entity and applies a newer logical delete", async () => {

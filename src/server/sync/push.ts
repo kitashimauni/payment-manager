@@ -20,6 +20,8 @@ export type PaymentPushPayload = TimestampPayload & {
   amount: number;
   paymentMethodId: string;
   title: string | null;
+  /** Omitted by pre-secret clients; preserve the server flag on updates. */
+  isSecret?: boolean;
   groupId: string | null;
   paidAt: string;
 };
@@ -136,6 +138,7 @@ function paymentPayload(value: unknown): PaymentPushPayload {
     amount: positiveInteger(payload.amount, "payload.amount"),
     paymentMethodId: stringValue(payload.paymentMethodId, "payload.paymentMethodId"),
     title: nullableString(payload.title, "payload.title"),
+    isSecret: payload.isSecret === undefined ? undefined : booleanValue(payload.isSecret, "payload.isSecret"),
     groupId: nullableString(payload.groupId, "payload.groupId"),
     paidAt: isoDate(payload.paidAt, "payload.paidAt"),
   };

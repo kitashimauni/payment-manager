@@ -42,6 +42,13 @@ function safeInteger(record: ImportRecord, key: string, label: string, minimum: 
   return value;
 }
 
+function optionalBoolean(record: ImportRecord, key: string, label: string) {
+  const value = record[key];
+  if (value === undefined) return false; // Existing v1 backups predate this field.
+  if (typeof value !== "boolean") throw new Error(`${label}が正しくありません。`);
+  return value;
+}
+
 function timestamp(record: ImportRecord, key: string, label: string) {
   const value = requiredString(record, key, label, 80);
   if (Number.isNaN(Date.parse(value))) throw new Error(`${label}が正しくありません。`);
@@ -82,6 +89,7 @@ function parsePayment(value: unknown, index: number): PaymentExportRecord {
     createdAt: timestamp(value, "createdAt", `payments[${index}].createdAt`),
     updatedAt: timestamp(value, "updatedAt", `payments[${index}].updatedAt`),
     deletedAt: nullableTimestamp(value, "deletedAt", `payments[${index}].deletedAt`),
+    isSecret: optionalBoolean(value, "isSecret", `payments[${index}].isSecret`),
     groupName: nullableString(value, "groupName", `payments[${index}].groupName`, 200),
     paymentMethodName: nullableString(value, "paymentMethodName", `payments[${index}].paymentMethodName`, 200),
   };

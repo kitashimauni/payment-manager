@@ -23,6 +23,7 @@ function payment(id: string, overrides: Partial<Payment> = {}): Payment {
     createdAt: timestamp,
     updatedAt: timestamp,
     deletedAt: null,
+    isSecret: false,
     ...overrides,
   };
 }
@@ -54,6 +55,14 @@ describe("bulk payment updates", () => {
     expect((await listOutbox()).filter((entry) => [first.id, second.id].includes(entry.entityId)).map((entry) => entry.type)).toEqual(expect.arrayContaining(["PAYMENT_UPSERT"]));
 
     unsubscribe();
+  });
+
+  it("preserves the secret flag when a selected payment is bulk edited", async () => {
+    const secret = payment("bulk-secret", { isSecret: true });
+    await savePayment(secret);
+    expect(await bulkUpdatePayments([secret.id], { groupId: "updated" })).toEqual({ updated: 1 });
+    expect(await getPayment(secret.id)).toMatchObject({ isSecret: true, groupId: "updated" });
+    expect((await listOutbox()).some((entry) => entry.entityId === secret.id && (entry.payload as Payment)?.isSecret === true)).toBe(true);
   });
 
   it("logically deletes only selected active payments", async () => {

@@ -6,6 +6,8 @@ export type Payment = {
   paymentMethodId: string;
   title: string | null;
   groupId: string | null;
+  /** Display-only privacy flag; not encryption or access control. */
+  isSecret: boolean;
   paidAt: string;
   createdAt: string;
   updatedAt: string;
@@ -54,10 +56,13 @@ export type OutboxEntry = {
   createdAt: string;
 };
 
+/** Older remote servers may omit the display-only secret flag. */
+export type SyncPaymentPayload = Omit<Payment, "isSecret"> & { isSecret?: boolean };
+
 export type SyncChange =
   | { type: "GROUP_UPSERT" | "GROUP_DELETE"; entityId: string; payload: Group }
   | { type: "PAYMENT_METHOD_UPSERT"; entityId: string; payload: PaymentMethod }
-  | { type: "PAYMENT_UPSERT" | "PAYMENT_DELETE"; entityId: string; payload: Payment }
+  | { type: "PAYMENT_UPSERT" | "PAYMENT_DELETE"; entityId: string; payload: SyncPaymentPayload }
   | { type: "SETTINGS_UPSERT"; entityId: "local"; payload: UserSettings };
 
 export type SyncPullResponse = {

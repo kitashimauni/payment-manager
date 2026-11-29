@@ -21,6 +21,7 @@ import { OfflineAwareLink } from "@/components/offline-aware-link";
 import { Toast } from "@/components/toast";
 import { warmOfflineRoutes } from "@/lib/pwa";
 import { createPayment } from "@/lib/payment";
+import { isPaymentVisible } from "@/lib/payment-search";
 
 export default function HomePage() {
   const [methods, setMethods] = useState<PaymentMethod[]>([]);
@@ -30,6 +31,7 @@ export default function HomePage() {
   const [recent, setRecent] = useState<Payment[]>([]);
   const [amount, setAmount] = useState("");
   const [title, setTitle] = useState("");
+  const [isSecret, setIsSecret] = useState(false);
   const [selectedMethodId, setSelectedMethodId] = useState("");
   const [toast, setToast] = useState<{ message: string; payment?: Payment } | null>(null);
   const [loading, setLoading] = useState(true);
@@ -54,7 +56,7 @@ export default function HomePage() {
       setDisplayMethods(nextDisplayMethods);
       setGroups(nextGroups);
       setSettings(nextSettings ?? null);
-      setRecent(nextPayments.slice(0, 4));
+      setRecent(nextPayments.filter((payment) => isPaymentVisible(payment)).slice(0, 4));
       if (!selectedMethodId) {
         const remembered = window.localStorage.getItem("payment-log:last-method");
         setSelectedMethodId(remembered && nextMethods.some((method) => method.id === remembered) ? remembered : nextMethods[0]?.id ?? "");
@@ -102,12 +104,14 @@ export default function HomePage() {
       title,
       currentGroupId: settings?.currentGroupId,
       timestamp,
+      isSecret,
     });
     await savePayment(payment);
     window.localStorage.setItem("payment-log:last-method", selectedMethodId);
-    setRecent((items) => [payment, ...items].slice(0, 4));
+    if (!payment.isSecret) setRecent((items) => [payment, ...items].slice(0, 4));
     setAmount("");
     setTitle("");
+    setIsSecret(false);
     setToast({ message: `${formatYen(numericAmount)}を登録しました`, payment });
     void warmOfflineRoutes([`/payments/${payment.id}`]);
   }
@@ -182,6 +186,11 @@ export default function HomePage() {
               ))}
             </div>
           </div>
+          <label className="secret-option" htmlFor="new-payment-secret">
+            <input id="new-payment-secret" type="checkbox" checked={isSecret} onChange={(event) => setIsSecret(event.target.checked)} />
+            <span>シークレット支払いとして登録</span>
+          </label>
+          <p className="helper-text secret-help">履歴と最近の支払いから通常は非表示になります。集計・JSONバックアップ・同期には含まれます（暗号化ではありません）。</p>
           <button className="primary-button" type="submit" disabled={!amount || !selectedMethodId}>
             支払い登録
           </button>

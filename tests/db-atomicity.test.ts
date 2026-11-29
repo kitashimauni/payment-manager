@@ -50,6 +50,7 @@ function payment(id: string): Payment {
     createdAt: timestamp,
     updatedAt: timestamp,
     deletedAt: null,
+    isSecret: false,
   };
 }
 
@@ -82,6 +83,35 @@ describe("IndexedDB entity/outbox atomicity", () => {
 
     expect(await getPayment(saved.id)).toEqual(saved);
     expect((await listOutbox()).some((entry) => entry.entityId === saved.id && entry.type === "PAYMENT_UPSERT")).toBe(true);
+  });
+
+  it("defaults an old IndexedDB payment without a secret flag to false", async () => {
+    // Simulate a record created before the isSecret field existed.
+    await savePayment(payment("legacy-secret-default"));
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(databaseName);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const legacy = { ...payment("legacy-secret-default") } as Partial<Payment>;
+    delete legacy.isSecret;
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction("payments", "readwrite");
+      tx.objectStore("payments").put(legacy);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+
+    expect(await getPayment("legacy-secret-default")).toMatchObject({ isSecret: false });
+    expect((await listPayments()).find((entry) => entry.id === "legacy-secret-default")?.isSecret).toBe(false);
+  });
+
+  it("stores a secret flag in both local records and the sync outbox", async () => {
+    const saved = { ...payment("secret-sync-outbox"), isSecret: true };
+    await savePayment(saved);
+    expect(await getPayment(saved.id)).toMatchObject({ isSecret: true });
+    expect((await listOutbox()).some((entry) => entry.entityId === saved.id && (entry.payload as Payment)?.isSecret === true)).toBe(true);
   });
 
   it("supports payment registration, editing, logical deletion, and undo", async () => {
@@ -577,6 +607,21 @@ describe("IndexedDB entity/outbox atomicity", () => {
     expect(await getSyncState()).toMatchObject({ cursor: "remote-cursor", lastSyncedAt: expect.any(String) });
     expect(listener).toHaveBeenCalledWith({ kind: "payments", entityId: remote.id, source: "remote" });
     unsubscribe();
+  });
+
+  it("keeps a local secret flag when a newer legacy remote update omits the field", async () => {
+    const local = { ...payment("secret-legacy-pull"), isSecret: true, updatedAt: "2026-09-07T00:01:00.000Z" };
+    await savePayment(local);
+    const { isSecret: _omitted, ...legacyPayload } = { ...local, amount: 999, updatedAt: "2026-09-07T00:02:00.000Z" };
+    await applyRemoteChanges([
+      { type: "PAYMENT_UPSERT", entityId: local.id, payload: legacyPayload },
+    ], "secret-legacy-pull-cursor", await getSyncState());
+    expect(await getPayment(local.id)).toMatchObject({ isSecret: true, amount: 999 });
+
+    await applyRemoteChanges([
+      { type: "PAYMENT_UPSERT", entityId: local.id, payload: { ...legacyPayload, isSecret: false, updatedAt: "2026-09-07T00:03:00.000Z" } },
+    ], "secret-explicit-off-cursor", await getSyncState());
+    expect(await getPayment(local.id)).toMatchObject({ isSecret: false, amount: 999 });
   });
 
   it("keeps a pending local change when the remote version is older", async () => {

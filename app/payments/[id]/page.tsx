@@ -20,6 +20,7 @@ export default function PaymentDetailPage() {
   const [methodId, setMethodId] = useState("");
   const [groupId, setGroupId] = useState("");
   const [paidAt, setPaidAt] = useState("");
+  const [isSecret, setIsSecret] = useState(false);
   const [toast, setToast] = useState("");
   const [loading, setLoading] = useState(true);
   const formDirtyRef = useRef(false);
@@ -29,7 +30,8 @@ export default function PaymentDetailPage() {
       title !== (payment.title ?? "") ||
       methodId !== payment.paymentMethodId ||
       groupId !== (payment.groupId ?? "") ||
-      paidAt !== formatDateTimeInput(payment.paidAt)
+      paidAt !== formatDateTimeInput(payment.paidAt) ||
+      isSecret !== payment.isSecret
     : false;
 
   async function refresh() {
@@ -42,6 +44,7 @@ export default function PaymentDetailPage() {
       setMethodId(nextPayment.paymentMethodId);
       setGroupId(nextPayment.groupId ?? "");
       setPaidAt(formatDateTimeInput(nextPayment.paidAt));
+      setIsSecret(nextPayment.isSecret);
     } else {
       setPayment(null);
     }
@@ -79,7 +82,7 @@ export default function PaymentDetailPage() {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!payment || !Number.isSafeInteger(Number(amount)) || Number(amount) <= 0 || !methodId || !paidAt) return;
-    const updated = { ...payment, amount: Number(amount), title: title.trim() || null, paymentMethodId: methodId, groupId: groupId || null, paidAt: new Date(paidAt).toISOString(), updatedAt: now() };
+    const updated = { ...payment, amount: Number(amount), title: title.trim() || null, paymentMethodId: methodId, groupId: groupId || null, paidAt: new Date(paidAt).toISOString(), isSecret, updatedAt: now() };
     await savePayment(updated);
     setPayment(updated);
     setToast("変更を保存しました");
@@ -107,6 +110,8 @@ export default function PaymentDetailPage() {
           <div className="field"><label className="field-label" htmlFor="edit-group">グループ（任意）</label><select id="edit-group" className="select-input" value={groupId} onChange={(event) => setGroupId(event.target.value)}><option value="">グループなし</option>{groups.map((group) => <option value={group.id} key={group.id}>{group.name}</option>)}</select></div>
           <div className="field"><label className="field-label" htmlFor="edit-paid-at">支払日時</label><input id="edit-paid-at" className="text-input" type="datetime-local" value={paidAt} onChange={(event) => setPaidAt(event.target.value)} /></div>
         </div>
+        <label className="secret-option" htmlFor="edit-payment-secret"><input id="edit-payment-secret" type="checkbox" checked={isSecret} onChange={(event) => setIsSecret(event.target.checked)} />シークレット支払い</label>
+        <p className="helper-text secret-help">履歴では「シークレットを表示」を選んだ場合だけ表示されます。集計やJSONバックアップ・同期には含まれ、暗号化やアクセス制限は行われません。</p>
         <div className="form-actions"><button className="danger-button" type="button" onClick={() => void remove()}>削除</button><button className="primary-button" type="submit">変更を保存</button></div>
       </form>
       {toast ? <Toast message={toast} /> : null}
