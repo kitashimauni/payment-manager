@@ -101,7 +101,10 @@ test("hides secret payments from recent history, search and group lists while re
   await page.getByLabel("シークレットを表示").uncheck();
   await expect(page.locator(".bulk-count")).toHaveText("1件選択");
   await page.getByRole("link", { name: "設定", exact: true }).click();
+  await expect(page).toHaveURL(/\/settings$/);
+  await expect(page.getByRole("heading", { name: "設定", exact: true })).toBeVisible();
   await page.goBack();
+  await expect(page).toHaveURL(/\/payments$/);
   await expect(page.getByLabel("シークレットを表示")).not.toBeChecked();
   await page.reload();
   await expect(page.getByLabel("シークレットを表示")).not.toBeChecked();
