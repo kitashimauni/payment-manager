@@ -100,14 +100,14 @@ test("keeps categories independent from groups across recording, search, bulk ed
   await expect(page.locator(".summary-breakdowns")).toContainText("E2E交通費");
   await expect(page.locator(".summary-breakdowns")).toContainText("E2Eランチ");
   await expect(page.locator(".summary-breakdowns")).toContainText("未分類");
-  await page.getByLabel("カテゴリ", { exact: true }).selectOption({ label: "E2E交通費" });
+  await page.locator("#payment-search-category").selectOption({ label: "E2E交通費" });
   await expect(page.locator(".payment-row").filter({ hasText: "E2E交通の支払い" })).toHaveCount(1);
   await expect(page.locator(".payment-row").filter({ hasText: "E2E昼食の支払い" })).toHaveCount(0);
   await page.getByLabel("表示中を全選択").check();
   await page.getByLabel("カテゴリを一括変更").selectOption({ label: "E2Eランチ" });
   await expect(page.getByText("1件の支払いを更新しました。", { exact: true })).toBeVisible();
   await expect(page.locator(".search-result strong")).toHaveText("0");
-  await page.getByLabel("カテゴリ", { exact: true }).selectOption({ label: "E2Eランチ" });
+  await page.locator("#payment-search-category").selectOption({ label: "E2Eランチ" });
   await expect(page.locator(".payment-row").filter({ hasText: "E2E交通の支払い" })).toHaveCount(1);
   await expect(page.locator(".payment-row").filter({ hasText: "E2E昼食の支払い" })).toHaveCount(1);
   await expect(page.locator(".payment-row").filter({ hasText: "E2E交通の支払い" })).toContainText("E2Eカテゴリ旅行");
