@@ -1,4 +1,4 @@
-import type { Group, Payment, PaymentMethod } from "./types";
+import type { Category, Group, Payment, PaymentMethod } from "./types";
 
 export type SummaryPeriod = {
   fromDate: string;
@@ -16,6 +16,7 @@ export type PaymentSummary = {
   total: number;
   count: number;
   byGroup: PaymentSummaryRow[];
+  byCategory: PaymentSummaryRow[];
   byPaymentMethod: PaymentSummaryRow[];
 };
 
@@ -65,8 +66,10 @@ export function summarizePayments(
   groups: readonly Group[],
   paymentMethods: readonly PaymentMethod[],
   period: SummaryPeriod,
+  categories: readonly Category[] = [],
 ): PaymentSummary {
   const groupRows = new Map<string, PaymentSummaryRow>();
+  const categoryRows = new Map<string, PaymentSummaryRow>();
   const methodRows = new Map<string, PaymentSummaryRow>();
   let total = 0;
   let count = 0;
@@ -82,6 +85,14 @@ export function summarizePayments(
     const group = payment.groupId ? groups.find((item) => item.id === payment.groupId) : undefined;
     addToRow(groupRows, payment.groupId ?? "__no-group__", group?.name ?? (payment.groupId ? "不明なグループ" : "グループなし"), payment.amount);
 
+    const category = payment.categoryId ? categories.find((item) => item.id === payment.categoryId) : undefined;
+    const categoryLabel = !payment.categoryId
+      ? "未分類"
+      : category
+        ? `${category.name}${!category.isActive || category.deletedAt ? "（アーカイブ済み）" : ""}`
+        : "不明なカテゴリ";
+    addToRow(categoryRows, payment.categoryId ?? "__no-category__", categoryLabel, payment.amount);
+
     const method = paymentMethods.find((item) => item.id === payment.paymentMethodId);
     const methodLabel = method
       ? `${method.name}${!method.isActive || method.deletedAt ? "（アーカイブ済み）" : ""}`
@@ -93,6 +104,7 @@ export function summarizePayments(
     total,
     count,
     byGroup: sortRows(Array.from(groupRows.values())),
+    byCategory: sortRows(Array.from(categoryRows.values())),
     byPaymentMethod: sortRows(Array.from(methodRows.values())),
   };
 }

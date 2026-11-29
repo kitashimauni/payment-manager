@@ -64,6 +64,70 @@ test("supports payment registration, editing, and logical deletion", async ({ pa
   await expect(page.locator(".payment-row").filter({ hasText: "E2Eランチ編集" })).toHaveCount(0);
 });
 
+test("keeps categories independent from groups across recording, search, bulk edit and archival", async ({ page }) => {
+  await page.goto("/settings");
+  await page.getByRole("link", { name: "カテゴリ" }).click();
+  await expect(page.getByRole("heading", { name: "カテゴリの管理" })).toBeVisible();
+  await page.getByLabel("新しいカテゴリ名").fill("E2E交通費");
+  await page.getByRole("button", { name: "＋ 追加", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("カテゴリを追加しました");
+  await page.getByLabel("新しいカテゴリ名").fill("E2E食費");
+  await page.getByRole("button", { name: "＋ 追加", exact: true }).click();
+  const foodRow = page.locator(".category-row").filter({ has: page.getByRole("textbox", { name: "E2E食費の名前", exact: true }) });
+  await foodRow.getByRole("textbox").fill("E2Eランチ");
+  await foodRow.getByRole("button", { name: "名前を保存", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "E2Eランチの名前", exact: true })).toHaveValue("E2Eランチ");
+
+  await page.goto("/groups");
+  await page.getByLabel("グループ名").fill("E2Eカテゴリ旅行");
+  await page.getByRole("button", { name: "＋ 作成", exact: true }).click();
+  await page.getByRole("button", { name: "現在のグループにする", exact: true }).click();
+  await page.getByRole("link", { name: "記録", exact: true }).click();
+  await expect(page.getByLabel("Current Group")).toHaveValue(/.+/);
+  await page.getByLabel("カテゴリ（任意・グループとは別）").selectOption({ label: "E2E交通費" });
+  await registerPayment(page, "1200", "E2E交通の支払い");
+  await page.getByLabel("カテゴリ（任意・グループとは別）").selectOption({ label: "E2Eランチ" });
+  await registerPayment(page, "800", "E2E昼食の支払い");
+  await page.getByLabel("カテゴリ（任意・グループとは別）").selectOption({ label: "未分類" });
+  await registerPayment(page, "500", "E2E分類なし");
+
+  await page.getByRole("link", { name: "履歴", exact: true }).click();
+  await expect(page.locator(".summary-metric-primary")).toContainText("￥2,500");
+  await expect(page.locator(".summary-breakdowns")).toContainText("E2E交通費");
+  await expect(page.locator(".summary-breakdowns")).toContainText("E2Eランチ");
+  await expect(page.locator(".summary-breakdowns")).toContainText("未分類");
+  await page.getByLabel("カテゴリ", { exact: true }).selectOption({ label: "E2E交通費" });
+  await expect(page.locator(".payment-row").filter({ hasText: "E2E交通の支払い" })).toHaveCount(1);
+  await expect(page.locator(".payment-row").filter({ hasText: "E2E昼食の支払い" })).toHaveCount(0);
+  await page.getByLabel("表示中を全選択").check();
+  await page.getByLabel("カテゴリを一括変更").selectOption({ label: "E2Eランチ" });
+  await expect(page.getByText("1件の支払いを更新しました。", { exact: true })).toBeVisible();
+  await expect(page.locator(".search-result strong")).toHaveText("0");
+  await page.getByLabel("カテゴリ", { exact: true }).selectOption({ label: "E2Eランチ" });
+  await expect(page.locator(".payment-row").filter({ hasText: "E2E交通の支払い" })).toHaveCount(1);
+  await expect(page.locator(".payment-row").filter({ hasText: "E2E昼食の支払い" })).toHaveCount(1);
+  await expect(page.locator(".payment-row").filter({ hasText: "E2E交通の支払い" })).toContainText("E2Eカテゴリ旅行");
+
+  await page.goto("/settings/categories");
+  const lunchRow = page.locator(".category-row").filter({ has: page.getByRole("textbox", { name: "E2Eランチの名前", exact: true }) });
+  await lunchRow.getByRole("button", { name: "アーカイブ" }).click();
+  await expect(page.getByRole("status")).toContainText("アーカイブしました");
+  await page.goto("/");
+  await expect(page.locator('#new-payment-category option[value]:not([value=""])').filter({ hasText: "E2Eランチ" })).toHaveCount(0);
+  await page.goto("/payments");
+  await expect(page.locator(".category-tag").filter({ hasText: "E2Eランチ" }).first()).toContainText("アーカイブ済み");
+  await expect(page.locator(".summary-breakdowns")).toContainText("E2Eランチ");
+  await page.locator(".payment-row").filter({ hasText: "E2E昼食の支払い" }).click();
+  await expect(page.locator("#edit-category")).toHaveValue(/.+/);
+  await expect(page.locator("#edit-category option:checked")).toContainText("アーカイブ済み");
+  await page.goto("/settings/categories");
+  const archivedRow = page.locator(".category-row").filter({ has: page.getByRole("textbox", { name: "E2Eランチの名前", exact: true }) });
+  await archivedRow.getByRole("button", { name: "再表示" }).click();
+  await expect(page.getByRole("status")).toContainText("再表示しました");
+  await page.goto("/");
+  await expect(page.locator("#new-payment-category")).toContainText("E2Eランチ");
+});
+
 test("hides secret payments from recent history, search and group lists while retaining totals", async ({ page }) => {
   await page.goto("/groups");
   await page.getByLabel("グループ名").fill("E2Eシークレットグループ");

@@ -2,7 +2,7 @@ import { and, asc, eq, gt } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { resolveSyncPrincipal } from "@/server/sync/principal";
 import { db } from "@/server/db/client";
-import { groups, payments, paymentMethods, userSettings, users } from "@/server/db/schema";
+import { categories, groups, payments, paymentMethods, userSettings, users } from "@/server/db/schema";
 import {
   compareSyncPositions,
   decodeCursor,
@@ -60,6 +60,26 @@ function paymentMethodRecord(row: typeof paymentMethods.$inferSelect): PullRecor
   };
 }
 
+function categoryRecord(row: typeof categories.$inferSelect): PullRecord {
+  return {
+    kind: "categories",
+    id: row.id,
+    syncVersion: row.syncVersion,
+    change: {
+      type: row.deletedAt ? "CATEGORY_DELETE" : "CATEGORY_UPSERT",
+      entityId: row.id,
+      payload: {
+        id: row.id,
+        name: row.name,
+        isActive: row.isActive,
+        createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+        deletedAt: row.deletedAt?.toISOString() ?? null,
+      },
+    },
+  };
+}
+
 function paymentRecord(row: typeof payments.$inferSelect): PullRecord {
   return {
     kind: "payments",
@@ -75,6 +95,7 @@ function paymentRecord(row: typeof payments.$inferSelect): PullRecord {
         title: row.title,
         isSecret: row.isSecret,
         groupId: row.groupId,
+        categoryId: row.categoryId,
         paidAt: row.paidAt.toISOString(),
         createdAt: row.createdAt.toISOString(),
         updatedAt: row.updatedAt.toISOString(),
@@ -137,6 +158,12 @@ export async function GET(request: Request) {
         .where(syncVersion === null ? eq(groups.userId, userId) : and(eq(groups.userId, userId), gt(groups.syncVersion, syncVersion)))
         .orderBy(asc(groups.syncVersion))
         .limit(limit);
+      const categoryRows = await transaction
+        .select()
+        .from(categories)
+        .where(syncVersion === null ? eq(categories.userId, userId) : and(eq(categories.userId, userId), gt(categories.syncVersion, syncVersion)))
+        .orderBy(asc(categories.syncVersion))
+        .limit(limit);
       const paymentMethodRows = await transaction
         .select()
         .from(paymentMethods)
@@ -158,6 +185,7 @@ export async function GET(request: Request) {
 
       return [
         ...groupRows.map(groupRecord),
+        ...categoryRows.map(categoryRecord),
         ...paymentMethodRows.map(paymentMethodRecord),
         ...paymentRows.map(paymentRecord),
         ...settingsRows.map(settingsRecord),

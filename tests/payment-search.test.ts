@@ -7,6 +7,7 @@ import {
   isPaymentAmountFilterValid,
   isPaymentSearchActive,
   NO_GROUP_FILTER,
+  NO_CATEGORY_FILTER,
 } from "../src/lib/payment-search";
 import type { Payment } from "../src/lib/types";
 
@@ -18,6 +19,7 @@ function payment(id: string, overrides: Partial<Payment> = {}): Payment {
     paymentMethodId: "active-method",
     title: "テストの支払い",
     groupId: null,
+    categoryId: null,
     paidAt: timestamp,
     createdAt: timestamp,
     updatedAt: timestamp,
@@ -28,6 +30,19 @@ function payment(id: string, overrides: Partial<Payment> = {}): Payment {
 }
 
 describe("payment history search", () => {
+  it("filters categories independently from groups, including unclassified and secrets", () => {
+    const payments = [
+      payment("trip-food", { groupId: "trip", categoryId: "food" }),
+      payment("trip-transport", { groupId: "trip", categoryId: "transport" }),
+      payment("other-food", { groupId: null, categoryId: "food" }),
+      payment("unclassified", { groupId: "trip", categoryId: null }),
+      payment("hidden-food", { groupId: "trip", categoryId: "food", isSecret: true }),
+    ];
+    expect(isPaymentSearchActive({ ...DEFAULT_PAYMENT_SEARCH_FILTERS, categoryId: "food" })).toBe(true);
+    expect(filterPayments(payments, { ...DEFAULT_PAYMENT_SEARCH_FILTERS, categoryId: "food", groupId: "trip" }).map((item) => item.id)).toEqual(["trip-food"]);
+    expect(filterPayments(payments, { ...DEFAULT_PAYMENT_SEARCH_FILTERS, categoryId: NO_CATEGORY_FILTER }).map((item) => item.id)).toEqual(["unclassified"]);
+    expect(filterPayments(payments, { ...DEFAULT_PAYMENT_SEARCH_FILTERS, categoryId: "food", groupId: "trip" }, { includeSecrets: true }).map((item) => item.id)).toEqual(["trip-food", "hidden-food"]);
+  });
   it("hides secrets from ordinary searches and includes them only with an explicit reveal", () => {
     const payments = [
       payment("regular", { title: "Coffee" }),

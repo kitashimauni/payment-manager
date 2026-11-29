@@ -1,11 +1,12 @@
 import { formatDate, formatTime, formatYen } from "@/lib/format";
-import type { Group, Payment, PaymentMethod } from "@/lib/types";
+import type { Category, Group, Payment, PaymentMethod } from "@/lib/types";
 import { OfflineAwareLink } from "@/components/offline-aware-link";
 
 export function PaymentList({
   payments,
   paymentMethods,
   groups,
+  categories = [],
   emptyMessage = "まだ支払いがありません。",
   selectable = false,
   selectedPaymentIds,
@@ -14,6 +15,7 @@ export function PaymentList({
   payments: Payment[];
   paymentMethods: PaymentMethod[];
   groups: Group[];
+  categories?: Category[];
   emptyMessage?: string;
   selectable?: boolean;
   selectedPaymentIds?: ReadonlySet<string>;
@@ -28,6 +30,7 @@ export function PaymentList({
       {payments.map((payment) => {
         const method = paymentMethods.find((item) => item.id === payment.paymentMethodId);
         const group = groups.find((item) => item.id === payment.groupId);
+        const category = categories.find((item) => item.id === payment.categoryId);
         const rowContent = <>
           <div className="payment-row-main">
             <span className={payment.title ? "payment-title" : "payment-title muted"}>
@@ -38,6 +41,7 @@ export function PaymentList({
           <div className="payment-row-meta">
             <span>{method?.name ?? "不明な方法"}</span>
             {group ? <span className="tag">{group.name}</span> : null}
+            {payment.categoryId ? <span className="tag category-tag">{category?.name ?? "不明なカテゴリ"}{category && (!category.isActive || category.deletedAt) ? "（アーカイブ済み）" : ""}</span> : null}
             {payment.isSecret ? <span className="tag secret-tag">シークレット</span> : null}
             <time dateTime={payment.paidAt}>{formatTime(payment.paidAt)}</time>
           </div>

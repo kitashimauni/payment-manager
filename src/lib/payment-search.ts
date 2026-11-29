@@ -2,6 +2,7 @@ import type { Payment } from "./types";
 
 export const ALL_FILTER = "all";
 export const NO_GROUP_FILTER = "__no-group__";
+export const NO_CATEGORY_FILTER = "__no-category__";
 
 export type PaymentSearchFilters = {
   query: string;
@@ -10,6 +11,7 @@ export type PaymentSearchFilters = {
   fromDate: string;
   toDate: string;
   groupId: string;
+  categoryId: string;
   paymentMethodId: string;
 };
 
@@ -20,6 +22,7 @@ export const DEFAULT_PAYMENT_SEARCH_FILTERS: PaymentSearchFilters = {
   fromDate: "",
   toDate: "",
   groupId: ALL_FILTER,
+  categoryId: ALL_FILTER,
   paymentMethodId: ALL_FILTER,
 };
 
@@ -61,6 +64,7 @@ export function isPaymentSearchActive(filters: PaymentSearchFilters) {
       filters.fromDate ||
       filters.toDate ||
       filters.groupId !== ALL_FILTER ||
+      filters.categoryId !== ALL_FILTER ||
       filters.paymentMethodId !== ALL_FILTER,
   );
 }
@@ -91,6 +95,8 @@ export function filterPayments(payments: readonly Payment[], filters: PaymentSea
 
       if (filters.groupId === NO_GROUP_FILTER && payment.groupId) return false;
       if (filters.groupId !== ALL_FILTER && filters.groupId !== NO_GROUP_FILTER && payment.groupId !== filters.groupId) return false;
+      if (filters.categoryId === NO_CATEGORY_FILTER && payment.categoryId) return false;
+      if (filters.categoryId !== ALL_FILTER && filters.categoryId !== NO_CATEGORY_FILTER && payment.categoryId !== filters.categoryId) return false;
       if (filters.paymentMethodId !== ALL_FILTER && payment.paymentMethodId !== filters.paymentMethodId) return false;
 
       return true;

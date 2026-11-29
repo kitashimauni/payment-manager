@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { getMonthPeriod, isSummaryPeriodValid, summarizePayments } from "../src/lib/payment-summary";
-import type { Group, Payment, PaymentMethod } from "../src/lib/types";
+import type { Category, Group, Payment, PaymentMethod } from "../src/lib/types";
 
 function payment(id: string, overrides: Partial<Payment> = {}): Payment {
   const timestamp = "2026-09-08T12:00:00.000Z";
@@ -10,6 +10,7 @@ function payment(id: string, overrides: Partial<Payment> = {}): Payment {
     paymentMethodId: "active-method",
     title: "テストの支払い",
     groupId: null,
+    categoryId: null,
     paidAt: timestamp,
     createdAt: timestamp,
     updatedAt: timestamp,
@@ -29,7 +30,29 @@ const paymentMethods: PaymentMethod[] = [
   { id: "archived-method", name: "旧カード", sortOrder: 1, isActive: false, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", deletedAt: null },
 ];
 
+const categories: Category[] = [
+  { id: "food", name: "食費", isActive: true, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", deletedAt: null },
+  { id: "transport", name: "交通費", isActive: false, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", deletedAt: null },
+];
+
 describe("payment summary", () => {
+  it("reports separate category totals including archived, unclassified and secret payments", () => {
+    const summary = summarizePayments([
+      payment("regular-food", { amount: 500, groupId: "trip", categoryId: "food" }),
+      payment("secret-food", { amount: 1000, groupId: "work", categoryId: "food", isSecret: true }),
+      payment("archived-transport", { amount: 2500, groupId: "trip", categoryId: "transport" }),
+      payment("unclassified", { amount: 200, groupId: "trip" }),
+    ], groups, paymentMethods, { fromDate: "2026-09-01", toDate: "2026-09-30" }, categories);
+
+    expect(summary.total).toBe(4200);
+    expect(summary.count).toBe(4);
+    expect(summary.byCategory).toEqual([
+      { id: "transport", label: "交通費（アーカイブ済み）", total: 2500, count: 1 },
+      { id: "food", label: "食費", total: 1500, count: 2 },
+      { id: "__no-category__", label: "未分類", total: 200, count: 1 },
+    ]);
+    expect(summary.byGroup).toContainEqual({ id: "trip", label: "京都旅行", total: 3200, count: 3 });
+  });
   it("includes hidden payments in total, count and all breakdowns", () => {
     const summary = summarizePayments([
       payment("regular", { amount: 500, groupId: "trip" }),

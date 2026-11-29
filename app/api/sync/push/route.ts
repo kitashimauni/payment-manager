@@ -4,6 +4,7 @@ import { resolveSyncPrincipal } from "@/server/sync/principal";
 import { defaultPaymentMethodName } from "@/lib/default-payment-methods";
 import { db } from "@/server/db/client";
 import {
+  categories,
   groups,
   payments,
   paymentMethods,
@@ -13,6 +14,7 @@ import {
 import {
   parsePushRequest,
   PushValidationError,
+  type CategoryPushPayload,
   type GroupPushPayload,
   type PaymentMethodPushPayload,
   type PaymentPushPayload,
@@ -51,6 +53,21 @@ function groupChange(row: typeof groups.$inferSelect): PullChange {
   };
 }
 
+function categoryChange(row: typeof categories.$inferSelect): PullChange {
+  return {
+    type: row.deletedAt ? "CATEGORY_DELETE" : "CATEGORY_UPSERT",
+    entityId: row.id,
+    payload: {
+      id: row.id,
+      name: row.name,
+      isActive: row.isActive,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+      deletedAt: row.deletedAt?.toISOString() ?? null,
+    },
+  };
+}
+
 function paymentMethodChange(row: typeof paymentMethods.$inferSelect): PullChange {
   return {
     type: "PAYMENT_METHOD_UPSERT",
@@ -78,6 +95,7 @@ function paymentChange(row: typeof payments.$inferSelect): PullChange {
       title: row.title,
       isSecret: row.isSecret,
       groupId: row.groupId,
+      categoryId: row.categoryId,
       paidAt: row.paidAt.toISOString(),
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
@@ -103,6 +121,8 @@ function orderedOperations(operations: PushOperation[]) {
   const order = [
     "GROUP_UPSERT",
     "GROUP_DELETE",
+    "CATEGORY_UPSERT",
+    "CATEGORY_DELETE",
     "PAYMENT_METHOD_UPSERT",
     "PAYMENT_UPSERT",
     "PAYMENT_DELETE",
@@ -159,6 +179,15 @@ export async function POST(request: Request) {
           .where(and(eq(groups.userId, userId), eq(groups.id, groupId)))
           .limit(1);
         if (!group) throw new PushRejectedError("group is not owned by the authenticated user");
+      };
+
+      const assertCategoryOwned = async (categoryId: string) => {
+        const [category] = await transaction
+          .select({ id: categories.id })
+          .from(categories)
+          .where(and(eq(categories.userId, userId), eq(categories.id, categoryId)))
+          .limit(1);
+        if (!category) throw new PushRejectedError("category is not owned by the authenticated user");
       };
 
       const assertPaymentMethodOwned = async (paymentMethodId: string) => {
@@ -268,9 +297,45 @@ export async function POST(request: Request) {
         }
       };
 
+      const saveCategory = async (payload: CategoryPushPayload) => {
+        const saved = await transaction
+          .insert(categories)
+          .values({
+            id: payload.id,
+            userId,
+            name: payload.name,
+            isActive: payload.isActive,
+            createdAt: date(payload.createdAt),
+            updatedAt: date(payload.updatedAt),
+            deletedAt: payload.deletedAt === null ? null : date(payload.deletedAt),
+          })
+          .onConflictDoUpdate({
+            target: [categories.userId, categories.id],
+            where: sql`${categories.updatedAt} <= excluded.updated_at`,
+            set: {
+              name: payload.name,
+              isActive: payload.isActive,
+              updatedAt: date(payload.updatedAt),
+              deletedAt: payload.deletedAt === null ? null : date(payload.deletedAt),
+              syncVersion: nextSyncVersion(),
+            },
+          })
+          .returning({ id: categories.id });
+        if (saved.length === 0) {
+          const [current] = await transaction
+            .select()
+            .from(categories)
+            .where(and(eq(categories.userId, userId), eq(categories.id, payload.id)))
+            .limit(1);
+          if (!current) throw new Error("category conflict row disappeared");
+          staleChanges.push(categoryChange(current));
+        }
+      };
+
       const savePayment = async (payload: PaymentPushPayload) => {
         await assertPaymentMethodOwned(payload.paymentMethodId);
         if (payload.groupId !== null) await assertGroupOwned(payload.groupId);
+        if (payload.categoryId !== null && payload.categoryId !== undefined) await assertCategoryOwned(payload.categoryId);
 
         const saved = await transaction
           .insert(payments)
@@ -282,6 +347,7 @@ export async function POST(request: Request) {
             title: payload.title,
             isSecret: payload.isSecret ?? false,
             groupId: payload.groupId,
+            categoryId: payload.categoryId ?? null,
             paidAt: date(payload.paidAt),
             createdAt: date(payload.createdAt),
             updatedAt: date(payload.updatedAt),
@@ -298,6 +364,9 @@ export async function POST(request: Request) {
               // clear a previously saved secret flag.
               ...(payload.isSecret === undefined ? {} : { isSecret: payload.isSecret }),
               groupId: payload.groupId,
+              // Updates from pre-category clients must not erase the existing
+              // assignment just because their payload omitted the field.
+              ...(payload.categoryId === undefined ? {} : { categoryId: payload.categoryId }),
               paidAt: date(payload.paidAt),
               updatedAt: date(payload.updatedAt),
               deletedAt: payload.deletedAt === null ? null : date(payload.deletedAt),
@@ -355,6 +424,10 @@ export async function POST(request: Request) {
           case "GROUP_UPSERT":
           case "GROUP_DELETE":
             await saveGroup(operation.payload);
+            break;
+          case "CATEGORY_UPSERT":
+          case "CATEGORY_DELETE":
+            await saveCategory(operation.payload);
             break;
           case "PAYMENT_METHOD_UPSERT":
             await savePaymentMethod(operation.payload);

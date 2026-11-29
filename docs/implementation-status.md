@@ -6,17 +6,18 @@
 
 | 領域 | 状況 | 実装 |
 | --- | --- | --- |
-| Payment登録 | 実装済み | 金額、支払い方法、任意の名目、現在時刻、Current Group、シークレット指定（初期OFF） |
-| Payment履歴 | 実装済み | 日付ごとの時系列表示、名目・金額・期間・グループ・支払い方法の複合フィルタ、今月・前月・任意期間の全件集計、表示中Paymentの一括更新・論理削除、シークレットの一時的な表示切替 |
-| Payment編集/削除 | 実装済み | 論理削除、金額・方法・名目・グループ・日時・シークレット指定の編集 |
+| Payment登録 | 実装済み | 金額、支払い方法、任意の名目、現在時刻、Current Group、任意のカテゴリ1件、シークレット指定（初期OFF） |
+| Payment履歴 | 実装済み | 日付ごとの時系列表示、名目・金額・期間・グループ・カテゴリ・支払い方法の複合フィルタ、今月・前月・任意期間の全件集計（カテゴリ別含む）、表示中Paymentの一括更新・論理削除、シークレットの一時的な表示切替 |
+| Payment編集/削除 | 実装済み | 論理削除、金額・方法・名目・グループ・カテゴリ・日時・シークレット指定の編集 |
 | Group | 実装済み | 作成、詳細、合計、件数、Current Group、削除時の紐付け解除 |
+| Category（Issue #45） | 実装済み | Groupから独立したユーザー定義のカテゴリ。作成・改名・アーカイブ・再表示。Paymentごとに任意1件、未分類可。アーカイブ後も過去の支払いには名前を残し、カテゴリ別履歴・一括変更・期間集計を提供 |
 | Payment Method | 実装済み | 追加、名称変更、並び替え、アーカイブ、再表示 |
-| データExport/Import | 実装済み | 設定画面からUTF-8 CSV / schemaVersion付きJSONをダウンロードし、JSONは内容確認後に取り込める。JSONはシークレットを含む全未削除Payment、CSVは初期状態でシークレット除外（独立チェックで含められる）。Group・Payment Method・Settingsも含める |
-| Local First | 実装済み | IndexedDBの `payments` / `groups` / `paymentMethods` / `settings` / `outbox` / `syncState` |
+| データExport/Import | 実装済み | 設定画面からUTF-8 CSV / schemaVersion付きJSONをダウンロードし、JSONは内容確認後に取り込める。JSON v2でCategory一覧とPayment.categoryIdを保持、v1も読み込める。JSONはシークレットを含む全未削除Payment、CSVは初期状態でシークレット除外（独立チェックで含められる）。Group・Payment Method・Settingsも含める |
+| Local First | 実装済み | IndexedDBの `payments` / `groups` / `categories` / `paymentMethods` / `settings` / `outbox` / `syncState` |
 | オフライン利用 | 実装済み | Service Worker、通信状態表示、ローカル登録 |
 | Sync API | Push/Pull実装済み | 端末・アカウント確認済みの`POST /api/sync/push`でOutboxをPostgreSQLへupsertし、`GET /api/sync/pull?cursor=...`でユーザー所有の変更をサーバー採番の`sync_version`順で返す。Pull結果はOutboxを生成せずIndexedDBへ適用し、未認証・確認前・未設定時はOutboxを保持する |
 | 認証 | Issue #1の基盤を実装済み | Auth.js + Google OAuth、Auth.js生成のUUIDユーザーID、未設定時のLocal Only表示、OAuth `accounts`テーブル |
-| PostgreSQL/Drizzle | 実装済み | `src/server/db/schema.ts` と `drizzle/` にAuth.jsのユーザー/アカウント、および所有ユーザー、グループ、支払い方法、支払い、ユーザー設定の定義を追加 |
+| PostgreSQL/Drizzle | 実装済み | `src/server/db/schema.ts` と `drizzle/` にAuth.jsのユーザー/アカウント、および所有ユーザー、グループ、カテゴリ、支払い方法、支払い、ユーザー設定の定義を追加 |
 | 自動テスト/CI | 実装済み | IndexedDBの主要フローとLWWのdelete/update競合をVitestで検証し、Playwrightで主要画面のCRUD、検索/集計、Export/Import、オフライン/PWA、Group・Payment Method履歴、認証済みoffline→online同期を検証。GitHub Actionsでmise経由のinstall / typecheck / test / build / Chromium E2Eを実行。PostgreSQL統合テストでは2デバイスのcursor同期も確認 |
 | Docker Composeデプロイ（Issue #36） | 構成・CI実装済み（LXC現地検証待ち） | Node 26/pnpm 11のstandalone runner、PostgreSQL 17永続Volume、明示的なmigrate、バックアップ/復元手順、DockerスモークCI、非特権LXC手順（`docs/deployment-lxc.md`）。実際のProxmox構築やOAuth/HTTPS公開は別作業 |
 | Tailscale限定の単一ユーザー同期（Issue #38） | 実装済み（実Tailnet現地検証待ち） | 明示的な`AUTH_MODE=trusted-proxy-single-user`、固定UUIDとbootstrap、秘密ヘッダー＋Origin/Fetch Metadata検証、Push/Pull共通principal、端末側identity取得、同期所有者照合、初回確認、Compose環境変数、Nginx/DNS-01/Split DNS手順 |
@@ -27,8 +28,13 @@
 
 ## 重要な実装判断
 
+- **CategoryとGroupは独立した分類軸**とする。Groupは旅行・プロジェクトなどのまとまり、Categoryは食費・交通費などの支出種類。1 Paymentに各1つずつ任意で設定でき、どちらの変更ももう一方を変更しない。Categoryは空のカタログから自由に作成する（固定カテゴリは配布しない）。複数カテゴリへの配賦や階層化、自動分類は対象外。
+- Categoryは`isActive`と`deletedAt`を持ち、新規選択肢には未削除のactiveだけを出す。通常の管理UIではアーカイブ/復元を提供する。アーカイブ・論理削除をしてもPayment.categoryIdを解除せず、既存の参照と歴史的な名称を保持する。履歴・検索・集計ではアーカイブ済みを明示し、未分類の項目も独立して集計する。
+- IndexedDBはバージョン2で`categories`ストアを追加し、旧Paymentの未存在`categoryId`は`null`で正規化する。Categoryと支払いの更新はOutboxへ原子的に記録し、同期では`CATEGORY_UPSERT`/`CATEGORY_DELETE`をPaymentより先にPushする。PostgreSQLは所有ユーザーを含む複合外部キー/索引でCategory参照を保護する。同期のLWWは従来どおりEntityごとの`updatedAt`判定とし、旧Push/Pullで`categoryId`を省略されたときに新しい端末が設定したカテゴリを誤って解除しない。
+- JSONバックアップは`schemaVersion: 2`でカテゴリカタログとPaymentのカテゴリID/名称を含み、旧v1 JSONの読み込みは未分類（`null`）として互換対応する。CSV末尾にカテゴリID・名称列を追加し、以前の列の順序とシークレット除外の既定動作を維持する。ImportでCategory、Group、Payment Methodを先に読み込み、Paymentからの参照切れを検証する。定期支払い（Issue #44）のカテゴリ指定はそちらの実装段階で連携する。
+
 - **シークレット支払いは表示上のプライバシー機能であり、暗号化・認可・アクセス制御ではない。** 同じ端末のIndexedDB、同期先PostgreSQL、Outbox、JSONバックアップにデータは保存され、ブラウザやデータベースへアクセスできる者から隠すことはできない。CSVでは初期状態で除外し、明示的なオプションを選んだときだけ含める。履歴の「シークレットを表示」はその画面内の一時状態であり、ページを開き直したり戻る/進む/再読込したりするとOFFに戻す。
-- 履歴・検索・ホーム最近の支払い・Group詳細の一覧は未削除かつシークレットではないPaymentを通常表示する。一方、履歴の月次合計・件数・グループ別・支払い方法別内訳とGroup詳細の合計・件数は未削除の**シークレットを含む全件**を使い、表示件数との違いや集計値からシークレットの存在を推測できることを画面上に明示する。履歴一括選択・編集対象は実際に表示中のPayment IDだけに限定する。
+- 履歴・検索・ホーム最近の支払い・Group詳細の一覧は未削除かつシークレットではないPaymentを通常表示する。一方、履歴の月次合計・件数・グループ別・カテゴリ別・支払い方法別内訳とGroup詳細の合計・件数は未削除の**シークレットを含む全件**を使い、表示件数との違いや集計値からシークレットの存在を推測できることを画面上に明示する。履歴一括選択・編集対象は実際に表示中のPayment IDだけに限定する。
 - `Payment.isSecret`は新規作成時に`false`、既存のIndexedDBレコード・旧schemaVersion 1 JSONバックアップ・旧同期Pushで項目が欠落するときも`false`として解釈する。ただし同期で**既存のtrueを旧クライアントの欠落値でfalseへ戻さない**。PushのDB更新では項目欠落時に現値を維持し、Pullの旧ペイロードは欠落を判別してローカル現値を保つ。明示的な`false`は通常の`updatedAt`基準LWW更新で反映する。PostgreSQLには`is_secret BOOLEAN NOT NULL DEFAULT FALSE`を追加する。
 
 - IndexedDBを唯一の入力待ちではなく一次保存先にし、登録時に通信を待たない。
@@ -42,23 +48,23 @@
 - 一括保存は最新のPayment Methodを単一IndexedDB `readwrite` transaction内で読み込み、基準snapshotから編集されたEntityの`updatedAt`を比較して競合を検出する。競合時は全体を中止し、draftを残して再読み込み/再編集を促す。無関係な外部変更は可能な限り保持し、正式UUID/時刻は新規追加の保存時に採番する。実際に更新する各EntityだけをOutboxとともに原子的に記録し、transaction成功後のみ変更通知する。Outbox書き込み失敗時は全件ロールバックする。
 - `deletedAt`が非nullのPayment Methodは通常のアーカイブと区別して削除済み（再表示不可）と示し、誤った復元ボタンを出さない。過去のPaymentの参照表示は保持する。
 - 並び替えは現在の利用中の支払い方法を一括して並べ直し、アーカイブを含む全方法の`sortOrder`を連番に正規化する。更新対象とOutboxは単一IndexedDB transactionでコミットする。支払い方法ごとに`updatedAt`を既存値より単調増加させることで同一端末での高速操作が同時刻扱いになることを避ける。端末間同期は従来のEntity単位LWWであり、**複数端末が同時に異なる並べ替えをしたときは操作全体の原子性は保証しない**。重複順序の表示は`sortOrder`→`createdAt`→`id`で決定する。
-- 履歴の検索はIndexedDBから取得したローカルデータをクライアント側の純粋な絞り込み関数で処理し、論理削除済みを除外する。名目の部分一致、金額範囲、支払日範囲、グループ、支払い方法を組み合わせられ、グループなしとアーカイブ済み支払い方法も選択できる。既存のローカル/リモート変更イベントで履歴を再取得するため、検索条件を保ったまま結果も更新される。
-- 支払い集計は検索とは独立した期間（今月、前月、任意期間）でIndexedDBの現在状態から計算する。合計額、件数と、グループ別・支払い方法別の内訳を表示し、グループなしとアーカイブ済み支払い方法を独立した行として保持する。履歴ページがローカル/リモート変更を購読しているため、同期後も集計を再計算する。
-- Exportは設定画面でIndexedDBの現在状態から未削除Paymentのスナップショットを作り、通信せずにブラウザのダウンロードを開始する。CSVはUTF-8 BOM付きで全セルを引用し、カンマ・改行・ダブルクォートを含む名目を壊さない。JSONは`schemaVersion: 1`とID、日時、表示用のGroup・Payment Method名を含め、将来のImportで扱える構造にする。Exportは読み取りだけで、EntityやOutboxを変更しない。
-- JSON Importはファイル選択後にschemaVersion、必須フィールド、ID、金額、日時、Group・Payment Method参照をランタイム検証し、件数プレビューと明示的な確認操作を要求する。同じIDは`updatedAt`が新しいデータだけを採用し、論理削除も通常更新と同じLWW対象にする。採用したEntityとOutboxは同一IndexedDB readwrite transactionで保存し、途中失敗時に部分適用を残さない。取り込んだローカル変更は既存の同期イベント経由で認証済み同期の対象になる。初期の`schemaVersion: 1`でEntity配列を持たない旧JSONも、Payment内の表示名から参照Entityを復元して取り込む。表示名が不足・衝突する旧データは参照切れを残さないため拒否する。
+- 履歴の検索はIndexedDBから取得したローカルデータをクライアント側の純粋な絞り込み関数で処理し、論理削除済みを除外する。名目の部分一致、金額範囲、支払日範囲、グループ、カテゴリ、支払い方法を組み合わせられ、グループなし・未分類とアーカイブ済みカテゴリ/支払い方法も選択できる。既存のローカル/リモート変更イベントで履歴を再取得するため、検索条件を保ったまま結果も更新される。
+- 支払い集計は検索とは独立した期間（今月、前月、任意期間）でIndexedDBの現在状態から計算する。合計額、件数と、グループ別・カテゴリ別・支払い方法別の内訳を表示し、グループなし・未分類とアーカイブ済みカテゴリ/支払い方法を独立した行として保持する。履歴ページがローカル/リモート変更を購読しているため、同期後も集計を再計算する。
+- Exportは設定画面でIndexedDBの現在状態から未削除Paymentのスナップショットを作り、通信せずにブラウザのダウンロードを開始する。CSVはUTF-8 BOM付きで全セルを引用し、カンマ・改行・ダブルクォートを含む名目を壊さない。JSONは`schemaVersion: 2`とID、日時、表示用のGroup・Category・Payment Method名・独立したCategoryカタログを含む。Paymentが0件でもCategory等の設定をバックアップできる。Exportは読み取りだけで、EntityやOutboxを変更しない。
+- JSON Importはファイル選択後にschemaVersion、必須フィールド、ID、金額、日時、Group・Category・Payment Method参照をランタイム検証し、件数プレビューと明示的な確認操作を要求する。同じIDは`updatedAt`が新しいデータだけを採用し、論理削除も通常更新と同じLWW対象にする。採用したEntityとOutboxは同一IndexedDB readwrite transactionで保存し、途中失敗時に部分適用を残さない。取り込んだローカル変更は既存の同期イベント経由で認証済み同期の対象になる。旧`schemaVersion: 1`（Entity配列を持たない初期形式も含む）を取り込み、Categoryは未分類として正規化する。旧形式の表示名が不足・衝突するデータは参照切れを残さないため拒否する。
 - 検索の金額条件は入力文字列をそのまま検証し、指数表記などの不正値を別の数値へ変換しない。任意期間が未入力または逆順の間は集計値を有効な値として表示せず、今月・前月の基準日はページ滞在中も定期的に更新する。CSVの自由入力文字列が`=`, `+`, `-`, `@`で始まる場合は、通常の引用処理を維持したままアポストロフィを付けて表計算ソフトの数式評価を防ぐ。
 - 認証方式は既定`AUTH_MODE=auto`で従来のAuth.js + Google OAuth（または認証設定不足時のLocal Only）を維持する。明示`google`は設定不備時に起動を拒否し、`local-only`はサーバー同期を無効にする。Google OAuthの`users.id`はAuth.js/Drizzleが生成するUUIDで、Googleのstable subjectは`accounts.provider`と`accounts.provider_account_id`の組み合わせで保持する。
 - Issue #38の`trusted-proxy-single-user`はTailnet限定HTTPSプロキシの秘密ヘッダー、固定Origin、Fetch metadata、DB内の事前bootstrap済みUUIDを必須とする。OAuth/E2E資格情報との併用を拒否し、設定不備を匿名同期へフォールバックしない。Push/Pullは共通のサーバー由来principalを使い、端末からの期待ユーザーIDは本人確認には使わず、所有者変更検出のためだけに照合する。Web画面は`/api/sync/identity`で現在のprincipalを取得し、初回確認・owner mismatch・オフライン時のOutbox保持を継続する。
 - `users.email`は既存の同期用ユーザー行を壊さないようnullableで追加する。認証情報から正しくbackfillできる移行を定義できるまでは、推測値で埋めたり`NOT NULL`へ変更したりしない。
 - セッションはJWT方式とし、Issue #1ではOAuthアカウントリンク用の`accounts`だけを追加する。Push/Pull、所有権チェック、Outboxの初回移行は認証済み同期の別段階で実装する。
 - 初回ログインでは既存のIndexedDBデータを削除・統合せず、確認ボタンを押すまでPushもしない。確認後は既存Outboxを認証済みPushの送信対象とし、失敗時は端末に保持する。サーバーデータとの明示的な統合操作は後続段階で追加する。
-- Pushはリレーションの順序を保つためGroup、Payment Method、Payment、Settingsの順に処理し、既存のLocal First初期Payment Methodはサーバー側で必要時に作成する。
+- Pushはリレーションの順序を保つためGroup、Category、Payment Method、Payment、Settingsの順に処理し、既存のLocal First初期Payment Methodはサーバー側で必要時に作成する。
 - 同期対象にはサーバー採番の`sync_version`を付与し、同一ユーザーのPush transactionではtransaction advisory lockを取得して採番順とcommit順を一致させる。Pullはrepeatable readのsnapshotから`sync_version`をopaque cursorとして安定した順序を作る。クライアント由来の`updatedAt`はLWW判定用に残し、cursorの進行には使わない。論理削除も変更として返す。Pull結果はIndexedDBの同一readwrite transactionで各Entityへ適用し、remote applyではOutboxを生成しない。`updatedAt`の新しい変更を優先し、同値では保留中Outboxを持つローカル変更を優先する。Push側にも同じ時刻比較を置き、サーバーの新しい状態を古い更新で上書きしない。Pushで古い更新を無視した場合は現在のサーバーEntityをレスポンスへ返し、cursorを進めずにremote applyしてクライアントを収束させる。
 - Entityの更新と対応するOutbox追加は同じIndexedDB readwrite transactionで実行し、Group削除時の関連更新も一括でコミットする。
-- 履歴の一括操作は現在の検索結果に含まれるPaymentだけを対象とし、選択状態を明示する。Group変更、Payment Method変更、論理削除の各Payment更新とOutbox追加を一つのIndexedDB readwrite transactionで行い、更新日時は操作単位で揃える。
+- 履歴の一括操作は現在の検索結果に含まれるPaymentだけを対象とし、選択状態を明示する。Group変更、Category変更（未分類への変更も可）、Payment Method変更、論理削除の各Payment更新とOutbox追加を一つのIndexedDB readwrite transactionで行い、更新日時は操作単位で揃える。
 - ブラウザE2Eの主要フローは実OAuthログインに依存せずLocal Onlyモードで確認し、同期の復帰経路だけはCI専用Credentials providerとPostgreSQL上のテストユーザーで認証済みPush/Pullまで検証する。CIのブラウザサーバーは本番ビルドを`next start`で起動し、ローカルと同じmiseのNode.js 26環境を使う。
 - サーバー側のIDはクライアント生成値をそのまま保持し、ユーザーごとの複合主キーで初期決済手段IDの衝突を防ぐ。
-- Paymentの支払い方法・Group参照はユーザーIDを含む複合外部キーにし、ユーザーをまたぐ参照をDBでも拒否する。
+- Paymentの支払い方法・Group・Category参照はユーザーIDを含む複合外部キーにし、ユーザーをまたぐ参照をDBでも拒否する。
 - PWAは192px/512pxのアイコンをマニフェストへ登録し、主要ナビゲーションとNext.jsの静的アセットをService Workerでキャッシュする。Payment/Groupの詳細リンクは表示領域の近くに入った時点で詳細HTMLと参照アセットを順次ウォームし、登録直後のウォームは入力完了を待たずにバックグラウンドで実行する。オフラインの詳細リンクはドキュメント遷移で開く。ナビゲーション、RSC、API、その他のアセットは用途別にオフライン応答を分離し、未キャッシュの動的URLへホームHTMLを誤返却しない。
 - Payment登録・編集・論理削除、Group操作、Payment Method管理、Outbox同期の成功/失敗、Push payload検証、Pull結果のremote applyとLWW判定はVitestで継続的に検証する。Pushの認証ユーザー付与、所有権チェック、upsert、論理削除、transaction rollback、古い更新を保持するLWWはPostgreSQL統合テストでも確認し、GitHub ActionsではPostgreSQLサービスとリポジトリのmise設定を使ってNode 26の検証手順を実行する。
 

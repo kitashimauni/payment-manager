@@ -6,6 +6,7 @@ export function createPayment({
   paymentMethodId,
   title,
   currentGroupId,
+  categoryId = null,
   isSecret = false,
   timestamp,
 }: {
@@ -14,6 +15,7 @@ export function createPayment({
   paymentMethodId: string;
   title: string;
   currentGroupId: string | null | undefined;
+  categoryId?: string | null;
   isSecret?: boolean;
   timestamp: string;
 }): Payment {
@@ -23,6 +25,7 @@ export function createPayment({
     paymentMethodId,
     title: title.trim() || null,
     groupId: currentGroupId ?? null,
+    categoryId,
     isSecret,
     paidAt: timestamp,
     createdAt: timestamp,
@@ -33,5 +36,5 @@ export function createPayment({
 
 /** Pre-feature IndexedDB records and older sync/backup payloads omit the flag. */
 export function normalizePayment(payment: SyncPaymentPayload): Payment {
-  return { ...payment, isSecret: payment.isSecret === true };
+  return { ...payment, isSecret: payment.isSecret === true, categoryId: payment.categoryId ?? null };
 }

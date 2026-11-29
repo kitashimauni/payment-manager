@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { IDBFactory } from "fake-indexeddb";
 import postgres from "postgres";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Group, Payment, PaymentMethod, UserSettings } from "../src/lib/types";
+import type { Category, Group, Payment, PaymentMethod, UserSettings } from "../src/lib/types";
 
 const testDatabaseUrl = process.env.SYNC_TEST_DATABASE_URL;
 const { authMock } = vi.hoisted(() => ({ authMock: vi.fn() }));
@@ -178,6 +178,77 @@ integrationDescribe("authenticated sync push", () => {
     expect(revealedBody.changes.find((change) => change.entityId === "secret-payment")?.payload.isSecret).toBe(false);
   });
 
+  it("creates categories before referenced payments, preserves legacy assignments, and retains archived references", async () => {
+    const category = { id: "travel-expense", name: "交通費", isActive: true, createdAt: timestamp, updatedAt: timestamp, deletedAt: null };
+    const method = { id: "category-method", name: "経費カード", sortOrder: 0, isActive: true, createdAt: timestamp, updatedAt: timestamp, deletedAt: null };
+    const initialPayment = { ...paymentPayload("categorized-payment", method.id), categoryId: category.id };
+
+    // The client may emit operations in any order; the server must persist
+    // category/method dependencies before inserting a payment with FK checks.
+    const operations = [
+      { id: "category-payment-op", type: "PAYMENT_UPSERT", entityId: initialPayment.id, createdAt: timestamp, payload: initialPayment },
+      { id: "category-category-op", type: "CATEGORY_UPSERT", entityId: category.id, createdAt: timestamp, payload: category },
+      { id: "category-method-op", type: "PAYMENT_METHOD_UPSERT", entityId: method.id, createdAt: timestamp, payload: method },
+    ];
+    const created = await post(request(operations));
+    expect(created.status).toBe(200);
+    expect((await created.json()).accepted).toEqual(operations.map((entry) => entry.id));
+
+    const readPayment = async () => {
+      const [row] = await database.select().from(tables.payments)
+        .where(and(eq(tables.payments.userId, userId), eq(tables.payments.id, initialPayment.id)));
+      return row;
+    };
+    const readCategory = async () => {
+      const [row] = await database.select().from(tables.categories)
+        .where(and(eq(tables.categories.userId, userId), eq(tables.categories.id, category.id)));
+      return row;
+    };
+    expect(await readPayment()).toMatchObject({ categoryId: category.id, groupId: null, isSecret: false });
+    expect(await readCategory()).toMatchObject({ name: "交通費", isActive: true });
+
+    const pulled = await pull(pullRequest());
+    const pulledBody = (await pulled.json()) as { changes: Array<{ entityId: string; type: string; payload: { categoryId?: string | null } }> };
+    expect(pulled.status).toBe(200);
+    expect(pulledBody.changes.map((entry) => entry.type)).toEqual([
+      "CATEGORY_UPSERT", "PAYMENT_METHOD_UPSERT", "PAYMENT_UPSERT",
+    ]);
+    expect(pulledBody.changes.find((entry) => entry.entityId === initialPayment.id)?.payload.categoryId).toBe(category.id);
+
+    const legacy = {
+      id: "category-legacy-op", type: "PAYMENT_UPSERT", entityId: initialPayment.id, createdAt: timestamp,
+      payload: { ...paymentPayload(initialPayment.id, method.id), amount: 1400, updatedAt: "2026-09-06T00:01:00.000Z" },
+    };
+    expect((await post(request([legacy]))).status).toBe(200);
+    expect(await readPayment()).toMatchObject({ amount: 1400, categoryId: category.id });
+
+    const archive = {
+      id: "category-archive-op", type: "CATEGORY_UPSERT", entityId: category.id, createdAt: timestamp,
+      payload: { ...category, isActive: false, updatedAt: "2026-09-06T00:02:00.000Z" },
+    };
+    expect((await post(request([archive]))).status).toBe(200);
+    expect(await readCategory()).toMatchObject({ isActive: false, deletedAt: null });
+    expect((await readPayment()).categoryId).toBe(category.id);
+
+    const softDelete = {
+      id: "category-soft-delete-op", type: "CATEGORY_DELETE", entityId: category.id, createdAt: timestamp,
+      payload: { ...archive.payload, deletedAt: "2026-09-06T00:02:30.000Z", updatedAt: "2026-09-06T00:02:30.000Z" },
+    };
+    expect((await post(request([softDelete]))).status).toBe(200);
+    expect((await readCategory()).deletedAt?.toISOString()).toBe("2026-09-06T00:02:30.000Z");
+    expect((await readPayment()).categoryId).toBe(category.id);
+    const deletedPull = await pull(pullRequest());
+    const deletedBody = (await deletedPull.json()) as { changes: Array<{ type: string; entityId: string }> };
+    expect(deletedBody.changes).toContainEqual(expect.objectContaining({ type: "CATEGORY_DELETE", entityId: category.id }));
+
+    const cleared = {
+      id: "category-clear-op", type: "PAYMENT_UPSERT", entityId: initialPayment.id, createdAt: timestamp,
+      payload: { ...legacy.payload, categoryId: null, updatedAt: "2026-09-06T00:03:00.000Z" },
+    };
+    expect((await post(request([cleared]))).status).toBe(200);
+    expect((await readPayment()).categoryId).toBeNull();
+  });
+
   it("converges two independent IndexedDB clients through create, update, and delete conflicts", async () => {
     const deviceA = await loadClient(new IDBFactory());
     await deviceA.seedDefaultData();
@@ -201,6 +272,14 @@ integrationDescribe("authenticated sync push", () => {
       updatedAt: "2026-09-08T01:00:00.000Z",
       deletedAt: null,
     };
+    const category: Category = {
+      id: "two-client-category",
+      name: "交通費",
+      isActive: true,
+      createdAt: "2026-09-08T01:00:00.000Z",
+      updatedAt: "2026-09-08T01:00:00.000Z",
+      deletedAt: null,
+    };
     const settingsUpdatedAt = new Date(Date.now() + 60_000).toISOString();
     const settings: UserSettings = {
       id: "local",
@@ -215,6 +294,7 @@ integrationDescribe("authenticated sync push", () => {
       paymentMethodId: method.id,
       title: "初回登録",
       groupId: group.id,
+      categoryId: category.id,
       paidAt: "2026-09-08T01:00:00.000Z",
       createdAt: "2026-09-08T01:00:00.000Z",
       updatedAt: "2026-09-08T01:00:00.000Z",
@@ -225,6 +305,7 @@ integrationDescribe("authenticated sync push", () => {
     await deviceB.confirmSyncMigration(userId);
     await deviceA.savePaymentMethod(method);
     await deviceA.saveGroup(group);
+    await deviceA.saveCategory(category);
     await deviceA.saveSettings(settings);
     await deviceA.savePayment(initialPayment);
 
@@ -246,10 +327,20 @@ integrationDescribe("authenticated sync push", () => {
       expect(await deviceB.getPayment(initialPayment.id)).toEqual(await deviceA.getPayment(initialPayment.id));
       expect((await deviceB.getPayment(initialPayment.id))?.isSecret).toBe(true);
       expect(await deviceB.getGroup(group.id)).toEqual(await deviceA.getGroup(group.id));
+      expect(await deviceB.getCategory(category.id)).toEqual(category);
       expect(await deviceB.getPaymentMethod(method.id)).toEqual(await deviceA.getPaymentMethod(method.id));
       expect(await deviceB.getSettings()).toEqual(await deviceA.getSettings());
       expect(await deviceA.listOutbox()).toEqual([]);
       expect(await deviceB.listOutbox()).toEqual([]);
+
+      // Archive the category independently from Group or Payment. Historical
+      // payments retain their category IDs on both devices.
+      const archivedCategory: Category = { ...category, isActive: false, updatedAt: "2026-09-08T01:03:00.000Z" };
+      await deviceA.saveCategory(archivedCategory);
+      expect(await deviceA.trySync(userId)).toBe("synced");
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      expect(await deviceB.getCategory(category.id)).toEqual(archivedCategory);
+      expect((await deviceB.getPayment(initialPayment.id))?.categoryId).toBe(category.id);
 
       const newerUpdate: Payment = {
         ...initialPayment,
@@ -688,6 +779,43 @@ integrationDescribe("authenticated sync push", () => {
       .from(tables.groups)
       .where(and(eq(tables.groups.userId, userId), eq(tables.groups.id, "rollback-group")));
     expect(groups).toEqual([]);
+  });
+
+  it("rejects another user's category reference and rolls back the whole push", async () => {
+    await database.insert(tables.users).values({ id: foreignUserId, email: `${foreignUserId}@example.test` });
+    await database.insert(tables.categories).values({
+      id: "foreign-expense-category",
+      userId: foreignUserId,
+      name: "他人のカテゴリ",
+      isActive: true,
+      createdAt: new Date(timestamp),
+      updatedAt: new Date(timestamp),
+      deletedAt: null,
+    });
+    const response = await post(request([
+      {
+        id: "rollback-category-op",
+        type: "CATEGORY_UPSERT",
+        entityId: "should-rollback-category",
+        createdAt: timestamp,
+        payload: { id: "should-rollback-category", name: "保存されない", isActive: true, createdAt: timestamp, updatedAt: timestamp, deletedAt: null },
+      },
+      {
+        id: "foreign-category-payment-op",
+        type: "PAYMENT_UPSERT",
+        entityId: "foreign-category-payment",
+        createdAt: timestamp,
+        payload: { ...paymentPayload("foreign-category-payment", "default-method-0"), categoryId: "foreign-expense-category" },
+      },
+    ]));
+    expect(response.status).toBe(422);
+    expect((await response.json()).error).toBe("ownership-check-failed");
+    const rows = await database.select().from(tables.categories)
+      .where(and(eq(tables.categories.userId, userId), eq(tables.categories.id, "should-rollback-category")));
+    expect(rows).toEqual([]);
+    const payments = await database.select().from(tables.payments)
+      .where(and(eq(tables.payments.userId, userId), eq(tables.payments.id, "foreign-category-payment")));
+    expect(payments).toEqual([]);
   });
 
   it("stores logical deletes and remains idempotent on retry", async () => {
