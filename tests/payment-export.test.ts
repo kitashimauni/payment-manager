@@ -14,6 +14,7 @@ function payment(id: string, overrides: Partial<Payment> = {}): Payment {
     createdAt: timestamp,
     updatedAt: timestamp,
     deletedAt: null,
+    isSecret: false,
     ...overrides,
   };
 }
@@ -65,5 +66,33 @@ describe("payment export", () => {
     const data = buildPaymentExportData([payment("json")], groups, paymentMethods, settings, "2026-09-09T15:00:00.000Z");
 
     expect(JSON.parse(serializePaymentExportJson(data))).toEqual(data);
+  });
+
+  it("always backs up secret payments in JSON, but excludes them from CSV unless explicitly requested", () => {
+    const visible = payment("visible-export");
+    const secret = payment("secret-export", { isSecret: true });
+    const data = buildPaymentExportData([visible, secret], groups, paymentMethods, settings, "2026-09-09T15:00:00.000Z");
+    const json = JSON.parse(serializePaymentExportJson(data));
+    expect(json.payments).toEqual([
+      expect.objectContaining({ id: visible.id, isSecret: false }),
+      expect.objectContaining({ id: secret.id, isSecret: true }),
+    ]);
+
+    const defaultCsv = serializePaymentExportCsv(data);
+    expect(defaultCsv).toContain('"visible-export"');
+    expect(defaultCsv).not.toContain('"secret-export"');
+    expect(defaultCsv).toContain('"isSecret"');
+    const inclusiveCsv = serializePaymentExportCsv(data, { includeSecret: true });
+    expect(inclusiveCsv).toContain('"visible-export"');
+    expect(inclusiveCsv).toContain('"secret-export"');
+    expect(inclusiveCsv).toContain('"true"');
+  });
+
+  it("exports legacy payments missing the secret flag as non-secret", () => {
+    const legacy = payment("legacy-export");
+    delete (legacy as Partial<Payment>).isSecret;
+    const data = buildPaymentExportData([legacy], groups, paymentMethods, settings, "2026-09-09T15:00:00.000Z");
+    expect(data.payments[0].isSecret).toBe(false);
+    expect(serializePaymentExportCsv(data)).toContain('"legacy-export"');
   });
 });

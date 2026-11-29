@@ -24,29 +24,37 @@ function downloadFile(content: string, filename: string, type: string) {
 
 export function PaymentExport({ payments, groups, paymentMethods, settings }: { payments: Payment[]; groups: Group[]; paymentMethods: PaymentMethod[]; settings: UserSettings | null }) {
   const [message, setMessage] = useState("");
+  const [includeSecretInCsv, setIncludeSecretInCsv] = useState(false);
   const availablePaymentCount = payments.filter((payment) => !payment.deletedAt).length;
+  const secretCount = payments.filter((payment) => !payment.deletedAt && payment.isSecret === true).length;
+  const availableCsvCount = includeSecretInCsv ? availablePaymentCount : availablePaymentCount - secretCount;
 
   function exportFile(format: "csv" | "json") {
     const exportedAt = new Date().toISOString();
     const data = buildPaymentExportData(payments, groups, paymentMethods, settings, exportedAt);
     const date = localDateInputValue(new Date());
     if (format === "csv") {
-      downloadFile(serializePaymentExportCsv(data), `payment-log-${date}.csv`, "text/csv");
-      setMessage(`${data.payments.length}件をCSVで出力しました`);
+      downloadFile(serializePaymentExportCsv(data, { includeSecret: includeSecretInCsv }), `payment-log-${date}.csv`, "text/csv");
+      setMessage(`${availableCsvCount}件をCSVで出力しました（シークレット${includeSecretInCsv ? "含む" : "除外"}）`);
       return;
     }
     downloadFile(serializePaymentExportJson(data), `payment-log-${date}.json`, "application/json");
-    setMessage(`${data.payments.length}件をJSONで出力しました`);
+    setMessage(`${data.payments.length}件をJSONで出力しました（シークレットを含む全件）`);
   }
 
   return (
     <section className="panel export-panel" aria-labelledby="payment-export-heading">
-      <div className="panel-heading"><div><h2 id="payment-export-heading">データを書き出す</h2><p className="helper-text export-description">この端末に保存されている未削除の支払いを出力します。</p></div><span className="helper-text">{availablePaymentCount}件</span></div>
+      <div className="panel-heading"><div><h2 id="payment-export-heading">データを書き出す</h2><p className="helper-text export-description">この端末に保存されている未削除の支払いは{availablePaymentCount}件（うちシークレット{secretCount}件）です。</p></div><span className="helper-text">{availablePaymentCount}件</span></div>
+      <p className="helper-text">CSVは通常の支払いのみを出力します。必要な場合だけ、次のチェックを入れてシークレットも含めてください。履歴画面の表示設定とは連動しません。</p>
+      <label className="helper-text" style={{ display: "inline-flex", alignItems: "center", gap: 8, marginBottom: 14 }}>
+        <input type="checkbox" checked={includeSecretInCsv} onChange={(event) => setIncludeSecretInCsv(event.target.checked)} />
+        CSVにシークレットを含める
+      </label>
       <div className="export-actions">
-        <button className="secondary-button" type="button" onClick={() => exportFile("csv")} disabled={availablePaymentCount === 0}>CSVをダウンロード</button>
+        <button className="secondary-button" type="button" onClick={() => exportFile("csv")} disabled={availableCsvCount === 0}>CSVをダウンロード</button>
         <button className="secondary-button" type="button" onClick={() => exportFile("json")} disabled={availablePaymentCount === 0}>JSONをダウンロード</button>
       </div>
-      <p className="helper-text export-note">論理削除済みの支払いは含みません。支払い方法はアーカイブ済みでも名称付きで保持します。</p>
+      <p className="helper-text export-note">JSONはシークレットを含む未削除の全件をバックアップします。CSV・JSONとも論理削除済みの支払いは含みません。シークレットは表示上の非表示であり、暗号化やアクセス制御ではありません。</p>
       {message ? <p className="helper-text export-message" aria-live="polite">{message}</p> : null}
     </section>
   );

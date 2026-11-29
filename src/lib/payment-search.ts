@@ -65,7 +65,11 @@ export function isPaymentSearchActive(filters: PaymentSearchFilters) {
   );
 }
 
-export function filterPayments(payments: readonly Payment[], filters: PaymentSearchFilters) {
+export function isPaymentVisible(payment: Payment, includeSecrets = false) {
+  return !payment.deletedAt && (includeSecrets || payment.isSecret !== true);
+}
+
+export function filterPayments(payments: readonly Payment[], filters: PaymentSearchFilters, options: { includeSecrets?: boolean } = {}) {
   const query = filters.query.trim().toLocaleLowerCase("ja-JP");
   const minAmount = parseAmount(filters.minAmount);
   const maxAmount = parseAmount(filters.maxAmount);
@@ -74,7 +78,7 @@ export function filterPayments(payments: readonly Payment[], filters: PaymentSea
 
   return payments
     .filter((payment) => {
-      if (payment.deletedAt) return false;
+      if (!isPaymentVisible(payment, options.includeSecrets)) return false;
 
       if (query && !(payment.title?.toLocaleLowerCase("ja-JP").includes(query) ?? false)) return false;
       if (minAmount !== null && payment.amount < minAmount) return false;

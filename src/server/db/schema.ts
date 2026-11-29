@@ -123,6 +123,7 @@ export const payments = pgTable(
     amount: integer("amount").notNull(),
     paymentMethodId: text("payment_method_id").notNull(),
     title: varchar("title", { length: 200 }),
+    isSecret: boolean("is_secret").notNull().default(false),
     groupId: text("group_id"),
     paidAt: timestamp("paid_at", { withTimezone: true, mode: "date" }).notNull(),
     ...timestampColumns,

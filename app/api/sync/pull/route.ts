@@ -73,6 +73,7 @@ function paymentRecord(row: typeof payments.$inferSelect): PullRecord {
         amount: row.amount,
         paymentMethodId: row.paymentMethodId,
         title: row.title,
+        isSecret: row.isSecret,
         groupId: row.groupId,
         paidAt: row.paidAt.toISOString(),
         createdAt: row.createdAt.toISOString(),

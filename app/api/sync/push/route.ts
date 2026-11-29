@@ -76,6 +76,7 @@ function paymentChange(row: typeof payments.$inferSelect): PullChange {
       amount: row.amount,
       paymentMethodId: row.paymentMethodId,
       title: row.title,
+      isSecret: row.isSecret,
       groupId: row.groupId,
       paidAt: row.paidAt.toISOString(),
       createdAt: row.createdAt.toISOString(),
@@ -279,6 +280,7 @@ export async function POST(request: Request) {
             amount: payload.amount,
             paymentMethodId: payload.paymentMethodId,
             title: payload.title,
+            isSecret: payload.isSecret ?? false,
             groupId: payload.groupId,
             paidAt: date(payload.paidAt),
             createdAt: date(payload.createdAt),
@@ -292,6 +294,9 @@ export async function POST(request: Request) {
               amount: payload.amount,
               paymentMethodId: payload.paymentMethodId,
               title: payload.title,
+              // Legacy clients do not know this field: omission must never
+              // clear a previously saved secret flag.
+              ...(payload.isSecret === undefined ? {} : { isSecret: payload.isSecret }),
               groupId: payload.groupId,
               paidAt: date(payload.paidAt),
               updatedAt: date(payload.updatedAt),

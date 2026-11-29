@@ -67,6 +67,20 @@ describe("sync pull cursor", () => {
     });
 
     expect(response.changes[0].type).toBe("PAYMENT_DELETE");
+    if (response.changes[0].type !== "PAYMENT_DELETE") throw new Error("expected payment delete");
+    expect(response.changes[0].payload).not.toHaveProperty("isSecret");
+    const explicit = parseSyncPullResponse({
+      changes: [{ ...response.changes[0], payload: { ...response.changes[0].payload, isSecret: true } }],
+      nextCursor: null,
+      hasMore: false,
+    });
+    if (explicit.changes[0].type !== "PAYMENT_DELETE") throw new Error("expected payment delete");
+    expect(explicit.changes[0].payload.isSecret).toBe(true);
+    expect(() => parseSyncPullResponse({
+      changes: [{ ...response.changes[0], payload: { ...response.changes[0].payload, isSecret: "true" } }],
+      nextCursor: null,
+      hasMore: false,
+    })).toThrow("change.payload.isSecret must be a boolean");
     expect(() => parseSyncPullResponse({ changes: [], nextCursor: null, hasMore: "false" })).toThrow("hasMore");
   });
 

@@ -3,6 +3,7 @@ import {
   ALL_FILTER,
   DEFAULT_PAYMENT_SEARCH_FILTERS,
   filterPayments,
+  isPaymentVisible,
   isPaymentAmountFilterValid,
   isPaymentSearchActive,
   NO_GROUP_FILTER,
@@ -21,11 +22,25 @@ function payment(id: string, overrides: Partial<Payment> = {}): Payment {
     createdAt: timestamp,
     updatedAt: timestamp,
     deletedAt: null,
+    isSecret: false,
     ...overrides,
   };
 }
 
 describe("payment history search", () => {
+  it("hides secrets from ordinary searches and includes them only with an explicit reveal", () => {
+    const payments = [
+      payment("regular", { title: "Coffee" }),
+      payment("secret", { title: "Coffee", isSecret: true }),
+      payment("secret-deleted", { title: "Coffee", isSecret: true, deletedAt: "2026-09-10T12:00:00.000Z" }),
+    ];
+    const search = { ...DEFAULT_PAYMENT_SEARCH_FILTERS, query: "coffee" };
+
+    expect(isPaymentVisible(payments[1])).toBe(false);
+    expect(isPaymentVisible(payments[1], true)).toBe(true);
+    expect(filterPayments(payments, search).map((item) => item.id)).toEqual(["regular"]);
+    expect(filterPayments(payments, search, { includeSecrets: true }).map((item) => item.id)).toEqual(["regular", "secret"]);
+  });
   it("does not transform invalid amount input such as exponent notation", () => {
     expect(isPaymentAmountFilterValid("1e3")).toBe(false);
     expect(filterPayments([payment("one-thousand", { amount: 1000 }), payment("thirteen", { amount: 13 })], { ...DEFAULT_PAYMENT_SEARCH_FILTERS, minAmount: "1e3" }).map((item) => item.id)).toEqual(["one-thousand", "thirteen"]);

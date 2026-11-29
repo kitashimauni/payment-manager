@@ -130,8 +130,52 @@ integrationDescribe("authenticated sync push", () => {
       .from(tables.userSettings)
       .where(eq(tables.userSettings.userId, userId));
 
-    expect(payment).toMatchObject({ userId, id: "payment-1", paymentMethodId: "method-1", groupId: "group-1" });
+    expect(payment).toMatchObject({ userId, id: "payment-1", paymentMethodId: "method-1", groupId: "group-1", isSecret: false });
     expect(settings).toMatchObject({ userId, currentGroupId: "group-1" });
+  });
+
+  it("persists secret flags, preserves them on legacy pushes, and includes them in pull", async () => {
+    const method = {
+      id: "secret-method-op", type: "PAYMENT_METHOD_UPSERT", entityId: "secret-method", createdAt: timestamp,
+      payload: { id: "secret-method", name: "秘密カード", sortOrder: 0, isActive: true, createdAt: timestamp, updatedAt: timestamp, deletedAt: null },
+    };
+    const initial = {
+      id: "secret-create-op", type: "PAYMENT_UPSERT", entityId: "secret-payment", createdAt: timestamp,
+      payload: { ...paymentPayload("secret-payment", "secret-method"), isSecret: true },
+    };
+    const invalid = { ...initial, payload: { ...initial.payload, isSecret: "true" } };
+    expect((await post(request([method, invalid]))).status).toBe(400);
+    expect((await post(request([method, initial]))).status).toBe(200);
+    const readSaved = async () => {
+      const [row] = await database.select().from(tables.payments)
+        .where(and(eq(tables.payments.userId, userId), eq(tables.payments.id, "secret-payment")));
+      return row;
+    };
+    expect((await readSaved()).isSecret).toBe(true);
+
+    // A pre-feature client can update another field without accidentally
+    // clearing the flag, because it cannot send an isSecret property.
+    const legacy = {
+      id: "secret-legacy-op", type: "PAYMENT_UPSERT", entityId: "secret-payment", createdAt: timestamp,
+      payload: { ...paymentPayload("secret-payment", "secret-method"), amount: 1800, updatedAt: "2026-09-06T00:01:00.000Z" },
+    };
+    expect((await post(request([legacy]))).status).toBe(200);
+    expect(await readSaved()).toMatchObject({ amount: 1800, isSecret: true });
+
+    const pulled = await pull(pullRequest());
+    expect(pulled.status).toBe(200);
+    const pulledBody = (await pulled.json()) as { changes: Array<{ entityId: string; payload: { isSecret?: boolean } }> };
+    expect(pulledBody.changes.find((change) => change.entityId === "secret-payment")?.payload.isSecret).toBe(true);
+
+    const reveal = {
+      id: "secret-reveal-op", type: "PAYMENT_UPSERT", entityId: "secret-payment", createdAt: timestamp,
+      payload: { ...legacy.payload, isSecret: false, updatedAt: "2026-09-06T00:02:00.000Z" },
+    };
+    expect((await post(request([reveal]))).status).toBe(200);
+    expect((await readSaved()).isSecret).toBe(false);
+    const revealedPull = await pull(pullRequest());
+    const revealedBody = (await revealedPull.json()) as { changes: Array<{ entityId: string; payload: { isSecret?: boolean } }> };
+    expect(revealedBody.changes.find((change) => change.entityId === "secret-payment")?.payload.isSecret).toBe(false);
   });
 
   it("converges two independent IndexedDB clients through create, update, and delete conflicts", async () => {
@@ -167,6 +211,7 @@ integrationDescribe("authenticated sync push", () => {
     const initialPayment: Payment = {
       id: "two-client-payment",
       amount: 1200,
+      isSecret: true,
       paymentMethodId: method.id,
       title: "初回登録",
       groupId: group.id,
@@ -199,6 +244,7 @@ integrationDescribe("authenticated sync push", () => {
       expect(await deviceB.trySync(userId)).toBe("synced");
 
       expect(await deviceB.getPayment(initialPayment.id)).toEqual(await deviceA.getPayment(initialPayment.id));
+      expect((await deviceB.getPayment(initialPayment.id))?.isSecret).toBe(true);
       expect(await deviceB.getGroup(group.id)).toEqual(await deviceA.getGroup(group.id));
       expect(await deviceB.getPaymentMethod(method.id)).toEqual(await deviceA.getPaymentMethod(method.id));
       expect(await deviceB.getSettings()).toEqual(await deviceA.getSettings());

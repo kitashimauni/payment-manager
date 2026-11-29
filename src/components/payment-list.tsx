@@ -38,6 +38,7 @@ export function PaymentList({
           <div className="payment-row-meta">
             <span>{method?.name ?? "不明な方法"}</span>
             {group ? <span className="tag">{group.name}</span> : null}
+            {payment.isSecret ? <span className="tag secret-tag">シークレット</span> : null}
             <time dateTime={payment.paidAt}>{formatTime(payment.paidAt)}</time>
           </div>
           <span className="row-chevron" aria-hidden="true">›</span>

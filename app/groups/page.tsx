@@ -53,7 +53,7 @@ export default function GroupsPage() {
 
   return (
     <div className="page-narrow">
-      <div className="page-header"><div><div className="eyebrow">Groups</div><h1>グループ</h1><p className="lede">旅行やイベントの支払いだけ、まとめて管理できます。</p></div></div>
+      <div className="page-header"><div><div className="eyebrow">Groups</div><h1>グループ</h1><p className="lede">旅行やイベントの支払いだけ、まとめて管理できます。</p><p className="helper-text secret-help">各グループの件数・合計額にはシークレット支払いも含まれます。金額や件数からその存在が推測される場合があります。</p></div></div>
       <form className="group-add" onSubmit={addGroup}><input className="text-input" value={name} onChange={(event) => setName(event.target.value.slice(0, 80))} placeholder="例：京都旅行 2026" maxLength={80} aria-label="グループ名" /><button className="secondary-button" type="submit">＋ 作成</button></form>
       {groups.length === 0 ? <div className="panel"><div className="empty-state">グループはまだありません。必要なときだけ作成できます。</div></div> : <div className="group-list">
         {groups.map((group) => {

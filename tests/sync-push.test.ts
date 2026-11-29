@@ -73,6 +73,22 @@ describe("authenticated push payload validation", () => {
     expect(settingsOperation.payload).toMatchObject({ id: "local", currentGroupId: null });
   });
 
+  it("preserves whether a secret flag was explicitly supplied by a client", () => {
+    const legacy = parsePushRequest({ operations: [operation()] }).operations[0];
+    if (legacy.type !== "PAYMENT_UPSERT") throw new Error("expected payment");
+    expect(legacy.payload.isSecret).toBeUndefined();
+
+    const secret = parsePushRequest({ operations: [
+      operation({ payload: { ...(operation().payload as object), isSecret: true } }),
+    ] }).operations[0];
+    if (secret.type !== "PAYMENT_UPSERT") throw new Error("expected payment");
+    expect(secret.payload.isSecret).toBe(true);
+
+    expect(() => parsePushRequest({ operations: [
+      operation({ payload: { ...(operation().payload as object), isSecret: "true" } }),
+    ] })).toThrow("payload.isSecret must be a boolean");
+  });
+
   it("rejects malformed operations before opening a database transaction", () => {
     expect(() =>
       parsePushRequest({

@@ -14,6 +14,7 @@ function payment(id: string, overrides: Partial<Payment> = {}): Payment {
     createdAt: timestamp,
     updatedAt: timestamp,
     deletedAt: null,
+    isSecret: false,
     ...overrides,
   };
 }
@@ -29,6 +30,17 @@ const paymentMethods: PaymentMethod[] = [
 ];
 
 describe("payment summary", () => {
+  it("includes hidden payments in total, count and all breakdowns", () => {
+    const summary = summarizePayments([
+      payment("regular", { amount: 500, groupId: "trip" }),
+      payment("secret", { amount: 2300, groupId: "trip", isSecret: true }),
+    ], groups, paymentMethods, { fromDate: "2026-09-01", toDate: "2026-09-30" });
+
+    expect(summary.total).toBe(2800);
+    expect(summary.count).toBe(2);
+    expect(summary.byGroup).toContainEqual({ id: "trip", label: "京都旅行", total: 2800, count: 2 });
+    expect(summary.byPaymentMethod).toContainEqual({ id: "active-method", label: "PayPay", total: 2800, count: 2 });
+  });
   it("calculates the total and count for the selected month", () => {
     const payments = [
       payment("in-month-a", { amount: 1000, paidAt: "2026-09-01T12:00:00.000Z" }),

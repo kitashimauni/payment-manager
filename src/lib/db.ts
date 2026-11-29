@@ -10,6 +10,7 @@ import type {
 } from "./types";
 import { defaultPaymentMethods } from "./default-payment-methods";
 import { paymentMethodDrafts, type PaymentMethodDraft } from "./payment-method-draft";
+import { normalizePayment } from "./payment";
 import { parseSyncPullResponse, parseSyncPushResponse } from "./sync";
 import type { PaymentExportData } from "./payment-export";
 
@@ -263,7 +264,7 @@ export function importPaymentBackup(data: PaymentExportData) {
     const requests = [
       ...data.groups.map((group) => ({ storeName: "groups" as const, value: group, upsert: "GROUP_UPSERT" as const, deleted: "GROUP_DELETE" as const })),
       ...data.paymentMethods.map((method) => ({ storeName: "paymentMethods" as const, value: method, upsert: "PAYMENT_METHOD_UPSERT" as const, deleted: undefined })),
-      ...data.payments.map((payment) => ({ storeName: "payments" as const, value: payment, upsert: "PAYMENT_UPSERT" as const, deleted: "PAYMENT_DELETE" as const })),
+      ...data.payments.map((payment) => ({ storeName: "payments" as const, value: normalizePayment(payment), upsert: "PAYMENT_UPSERT" as const, deleted: "PAYMENT_DELETE" as const })),
       ...(data.settings ? [{ storeName: "settings" as const, value: data.settings, upsert: "SETTINGS_UPSERT" as const, deleted: undefined }] : []),
     ];
 
@@ -342,16 +343,16 @@ export async function seedDefaultData() {
 }
 
 export async function listPayments() {
-  const payments = (await getAll<Payment>("payments")).filter((payment) => !payment.deletedAt);
+  const payments = (await getAll<Payment>("payments")).filter((payment) => !payment.deletedAt).map(normalizePayment);
   return payments.sort((a, b) => new Date(b.paidAt).getTime() - new Date(a.paidAt).getTime());
 }
 
 export function getPayment(id: string) {
-  return get<Payment>("payments", id);
+  return get<Payment>("payments", id).then((payment) => payment ? normalizePayment(payment) : undefined);
 }
 
 export function savePayment(payment: Payment) {
-  return saveWithOutbox("payments", "PAYMENT_UPSERT", payment);
+  return saveWithOutbox("payments", "PAYMENT_UPSERT", normalizePayment(payment));
 }
 
 export type PaymentBulkUpdate = {
@@ -381,7 +382,7 @@ export function bulkUpdatePayments(paymentIds: readonly string[], update: Paymen
         const timestamp = now();
         const selected = (request.result as Payment[]).filter((payment) => ids.has(payment.id) && !payment.deletedAt);
         selected.forEach((payment) => {
-          const nextPayment: Payment = { ...payment, updatedAt: timestamp };
+          const nextPayment: Payment = { ...normalizePayment(payment), updatedAt: timestamp };
           if (hasGroupUpdate) nextPayment.groupId = update.groupId ?? null;
           if (hasMethodUpdate) nextPayment.paymentMethodId = update.paymentMethodId as string;
           if (shouldDelete) nextPayment.deletedAt = timestamp;
@@ -414,7 +415,7 @@ export function removePayment(id: string) {
           complete(undefined);
           return;
         }
-        const deleted = { ...payment, deletedAt: now(), updatedAt: now() };
+        const deleted = { ...normalizePayment(payment), deletedAt: now(), updatedAt: now() };
         transaction.objectStore("payments").put(deleted);
         addOutboxOperation(transaction, "PAYMENT_DELETE", id, deleted);
         complete(undefined);
@@ -468,7 +469,7 @@ export function removeGroup(id: string) {
         payments
           .filter((payment) => payment.groupId === id && !payment.deletedAt)
           .forEach((payment) => {
-            const ungrouped = { ...payment, groupId: null, updatedAt: timestamp };
+            const ungrouped = { ...normalizePayment(payment), groupId: null, updatedAt: timestamp };
             transaction.objectStore("payments").put(ungrouped);
             addOutboxOperation(transaction, "PAYMENT_UPSERT", payment.id, ungrouped);
             changes.push({ kind: "payments", entityId: payment.id, source: "local" });
@@ -826,7 +827,7 @@ function remoteEntity(change: SyncChange): { storeName: LocalEntityStoreName; va
       return { storeName: "paymentMethods", value: change.payload };
     case "PAYMENT_UPSERT":
     case "PAYMENT_DELETE":
-      return { storeName: "payments", value: change.payload };
+      return { storeName: "payments", value: normalizePayment(change.payload) };
     case "SETTINGS_UPSERT":
       return { storeName: "settings", value: change.payload };
   }
@@ -870,6 +871,11 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
 
           for (const change of changes) {
             const remote = remoteEntity(change);
+            if ((change.type === "PAYMENT_UPSERT" || change.type === "PAYMENT_DELETE") &&
+              change.payload.isSecret === undefined) {
+              const previous = localByKey.get(changeEntityKey(change)) as Payment | undefined;
+              remote.value = { ...(remote.value as Payment), isSecret: previous?.isSecret === true };
+            }
             if (!shouldApplyRemote(localByKey.get(changeEntityKey(change)), remote.value, pendingKeys.has(changeEntityKey(change)))) {
               continue;
             }

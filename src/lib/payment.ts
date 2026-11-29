@@ -1,4 +1,4 @@
-import type { Payment } from "./types";
+import type { Payment, SyncPaymentPayload } from "./types";
 
 export function createPayment({
   id,
@@ -6,6 +6,7 @@ export function createPayment({
   paymentMethodId,
   title,
   currentGroupId,
+  isSecret = false,
   timestamp,
 }: {
   id: string;
@@ -13,6 +14,7 @@ export function createPayment({
   paymentMethodId: string;
   title: string;
   currentGroupId: string | null | undefined;
+  isSecret?: boolean;
   timestamp: string;
 }): Payment {
   return {
@@ -21,9 +23,15 @@ export function createPayment({
     paymentMethodId,
     title: title.trim() || null,
     groupId: currentGroupId ?? null,
+    isSecret,
     paidAt: timestamp,
     createdAt: timestamp,
     updatedAt: timestamp,
     deletedAt: null,
   };
+}
+
+/** Pre-feature IndexedDB records and older sync/backup payloads omit the flag. */
+export function normalizePayment(payment: SyncPaymentPayload): Payment {
+  return { ...payment, isSecret: payment.isSecret === true };
 }
