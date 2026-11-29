@@ -6,10 +6,10 @@ Object.defineProperty(windowMock, "indexedDB", { value: globalThis.indexedDB });
 Object.defineProperty(globalThis, "window", { value: windowMock, configurable: true });
 Object.defineProperty(globalThis, "navigator", { value: { onLine: true }, configurable: true });
 
-import { getGroup, getPayment, getSettings, importPaymentBackup, listGroups, listOutbox, listPaymentMethods, listPayments, savePayment, subscribeToLocalDataChanges } from "../src/lib/db";
+import { getCategory, getGroup, getPayment, getSettings, importPaymentBackup, listCategories, listGroups, listOutbox, listPaymentMethods, listPayments, savePayment, subscribeToLocalDataChanges } from "../src/lib/db";
 import type { PaymentExportData } from "../src/lib/payment-export";
 import { parsePaymentBackup } from "../src/lib/payment-import";
-import type { Group, Payment, PaymentMethod, UserSettings } from "../src/lib/types";
+import type { Category, Group, Payment, PaymentMethod, UserSettings } from "../src/lib/types";
 
 const databaseName = "payment-manager-local";
 const timestamp = "2026-09-09T12:00:00.000Z";
@@ -33,6 +33,15 @@ const paymentMethod: PaymentMethod = {
   deletedAt: null,
 };
 
+const category: Category = {
+  id: "import-category",
+  name: "交通費",
+  isActive: false,
+  createdAt: timestamp,
+  updatedAt: timestamp,
+  deletedAt: null,
+};
+
 const settings: UserSettings = {
   id: "local",
   currentGroupId: group.id,
@@ -47,6 +56,7 @@ function payment(id: string, overrides: Partial<Payment> = {}): Payment {
     paymentMethodId: paymentMethod.id,
     title: "取込テスト",
     groupId: group.id,
+    categoryId: category.id,
     paidAt: timestamp,
     createdAt: timestamp,
     updatedAt: timestamp,
@@ -58,10 +68,11 @@ function payment(id: string, overrides: Partial<Payment> = {}): Payment {
 
 function backup(overrides: Partial<PaymentExportData> = {}): PaymentExportData {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     exportedAt: "2026-09-09T15:00:00.000Z",
-    payments: [{ ...payment("import-payment"), groupName: group.name, paymentMethodName: paymentMethod.name }],
+    payments: [{ ...payment("import-payment"), groupName: group.name, paymentMethodName: paymentMethod.name, categoryName: category.name }],
     groups: [group],
+    categories: [category],
     paymentMethods: [paymentMethod],
     settings,
     ...overrides,
@@ -70,6 +81,7 @@ function backup(overrides: Partial<PaymentExportData> = {}): PaymentExportData {
 
 function legacyBackup(overrides: Partial<PaymentExportData["payments"][number]> = {}) {
   const legacyPayment = { ...payment("legacy-payment"), groupName: group.name, paymentMethodName: paymentMethod.name, ...overrides };
+  delete (legacyPayment as Partial<Payment>).categoryId;
   return {
     schemaVersion: 1,
     exportedAt: "2026-09-09T15:00:00.000Z",
@@ -91,13 +103,38 @@ describe("payment backup import", () => {
     const parsed = parsePaymentBackup(backup());
     expect(parsed).toEqual({ ok: true, data: backup() });
 
-    expect(parsePaymentBackup({ ...backup(), schemaVersion: 2 }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...backup(), schemaVersion: 3 }).ok).toBe(false);
     expect(parsePaymentBackup({ ...backup(), payments: [{ ...backup().payments[0], amount: 1e3 }] }).ok).toBe(true);
     expect(parsePaymentBackup({ ...backup(), payments: [{ ...backup().payments[0], amount: "1280" }] }).ok).toBe(false);
     expect(parsePaymentBackup({ ...backup(), payments: [{ ...backup().payments[0], groupId: "missing-group" }] }).ok).toBe(false);
     expect(parsePaymentBackup({ ...backup(), payments: [{ ...backup().payments[0], paymentMethodId: "missing-method" }] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...backup(), payments: [{ ...backup().payments[0], categoryId: "missing-category" }] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...backup(), categories: [] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...backup(), categories: [category, category] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...backup(), categories: [{ ...category, isActive: "false" }] }).ok).toBe(false);
     expect(parsePaymentBackup({ ...backup(), groups: [group, group] }).ok).toBe(false);
     expect(parsePaymentBackup({ ...backup(), payments: [{ ...backup().payments[0], isSecret: "true" }] }).ok).toBe(false);
+  });
+
+  it("migrates a complete schemaVersion 1 backup without categories to uncategorized schemaVersion 2", () => {
+    const old = backup();
+    const { categories: _oldCategories, ...withoutCategories } = old;
+    const { categoryId: _categoryId, categoryName: _categoryName, ...oldPayment } = old.payments[0];
+    const parsed = parsePaymentBackup({ ...withoutCategories, schemaVersion: 1, payments: [oldPayment] });
+
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.data).toMatchObject({ schemaVersion: 2, categories: [], payments: [{ categoryId: null, categoryName: null }] });
+  });
+
+  it("keeps an archived category in a schemaVersion 2 snapshot and rejects malformed category fields", () => {
+    const parsed = parsePaymentBackup(backup());
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.data.categories).toContainEqual(expect.objectContaining({ id: category.id, name: "交通費", isActive: false }));
+    expect(parsed.data.payments[0]).toMatchObject({ categoryId: category.id, categoryName: "交通費", groupId: group.id });
+    expect(parsePaymentBackup({ ...backup(), categories: [{ ...category, deletedAt: "invalid-date" }] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...backup(), categories: undefined }).ok).toBe(false);
   });
 
   it("migrates the legacy v1 payment-only snapshot with restorable references", async () => {
@@ -107,6 +144,9 @@ describe("payment backup import", () => {
     expect(parsed).toEqual({
       ok: true,
       data: expect.objectContaining({
+        schemaVersion: 2,
+        categories: [],
+        payments: [expect.objectContaining({ categoryId: null, categoryName: null })],
         groups: [expect.objectContaining({ id: "legacy-group", name: group.name, status: "active" })],
         paymentMethods: [expect.objectContaining({ id: "legacy-method", name: paymentMethod.name, isActive: true })],
         settings: null,
@@ -133,13 +173,15 @@ describe("payment backup import", () => {
 
     const result = await importPaymentBackup(backup());
 
-    expect(result).toEqual({ applied: 4, skipped: 0 });
+    expect(result).toEqual({ applied: 5, skipped: 0 });
     expect(await listGroups()).toContainEqual(group);
+    expect(await listCategories(true)).toContainEqual(category);
+    expect(await getCategory(category.id)).toEqual(category);
     expect(await listPaymentMethods(true)).toContainEqual(paymentMethod);
     expect(await listPayments()).toContainEqual(expect.objectContaining({ id: "import-payment", groupId: group.id }));
     expect(await getSettings()).toEqual(settings);
-    expect(new Set((await listOutbox()).map((entry) => entry.type))).toEqual(new Set(["GROUP_UPSERT", "PAYMENT_METHOD_UPSERT", "PAYMENT_UPSERT", "SETTINGS_UPSERT"]));
-    expect(new Set(changes)).toEqual(new Set(["groups:import-group", "paymentMethods:import-method", "payments:import-payment", "settings:local"]));
+    expect(new Set((await listOutbox()).map((entry) => entry.type))).toEqual(new Set(["GROUP_UPSERT", "CATEGORY_UPSERT", "PAYMENT_METHOD_UPSERT", "PAYMENT_UPSERT", "SETTINGS_UPSERT"]));
+    expect(new Set(changes)).toEqual(new Set(["groups:import-group", "categories:import-category", "paymentMethods:import-method", "payments:import-payment", "settings:local"]));
 
     unsubscribe();
   });
@@ -147,7 +189,7 @@ describe("payment backup import", () => {
   it("preserves secret status when importing a JSON backup and normalizes older backups to false", async () => {
     const secret = payment("secret-import", { isSecret: true });
     const parsed = parsePaymentBackup(backup({
-      payments: [{ ...secret, groupName: group.name, paymentMethodName: paymentMethod.name }],
+      payments: [{ ...secret, groupName: group.name, paymentMethodName: paymentMethod.name, categoryName: category.name }],
     }));
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) throw new Error(parsed.error);
@@ -170,8 +212,9 @@ describe("payment backup import", () => {
     await savePayment(local);
 
     const skipped = await importPaymentBackup(backup({
-      payments: [{ ...payment("merge-payment"), amount: 100, groupName: group.name, paymentMethodName: paymentMethod.name }],
+      payments: [{ ...payment("merge-payment"), amount: 100, groupName: group.name, paymentMethodName: paymentMethod.name, categoryName: category.name }],
       groups: [],
+      categories: [],
       paymentMethods: [],
       settings: null,
     }));
@@ -179,7 +222,7 @@ describe("payment backup import", () => {
     expect(await getPayment(local.id)).toEqual(local);
 
     const deleted = payment("merge-payment", { deletedAt: "2026-09-09T17:00:00.000Z", updatedAt: "2026-09-09T17:00:00.000Z" });
-    const applied = await importPaymentBackup(backup({ payments: [{ ...deleted, groupName: group.name, paymentMethodName: paymentMethod.name }], groups: [], paymentMethods: [], settings: null }));
+    const applied = await importPaymentBackup(backup({ payments: [{ ...deleted, groupName: group.name, paymentMethodName: paymentMethod.name, categoryName: category.name }], groups: [], categories: [], paymentMethods: [], settings: null }));
     expect(applied).toEqual({ applied: 1, skipped: 0 });
     expect(await listPayments()).not.toContainEqual(expect.objectContaining({ id: local.id }));
     expect(await getPayment(local.id)).toMatchObject({ deletedAt: deleted.deletedAt });
@@ -194,7 +237,7 @@ describe("payment backup import", () => {
       throw new Error("unexpected object store");
     });
 
-    await expect(importPaymentBackup(backup({ groups: [rollbackGroup], paymentMethods: [], settings: null, payments: [{ ...imported, groupName: rollbackGroup.name, paymentMethodName: null }] }))).rejects.toThrow("simulated import outbox failure");
+    await expect(importPaymentBackup(backup({ groups: [rollbackGroup], categories: [], paymentMethods: [], settings: null, payments: [{ ...imported, groupName: rollbackGroup.name, categoryName: category.name, paymentMethodName: null }] }))).rejects.toThrow("simulated import outbox failure");
     add.mockRestore();
 
     expect(await getPayment(imported.id)).toBeUndefined();

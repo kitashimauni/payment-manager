@@ -7,17 +7,21 @@ Object.defineProperty(globalThis, "window", { value: windowMock, configurable: t
 Object.defineProperty(globalThis, "navigator", { value: { onLine: true }, configurable: true });
 
 import {
+  getCategory,
   getGroup,
   getPayment,
   getSettings,
   getSyncState,
   listGroups,
+  listCategories,
   listPaymentMethods,
   listOutbox,
   listPayments,
   removeGroup,
+  removeCategory,
   removePayment,
   saveGroup,
+  saveCategory,
   savePayment,
   savePaymentMethod,
   addPaymentMethod,
@@ -33,7 +37,7 @@ import {
   trySync,
 } from "../src/lib/db";
 import { paymentMethodDraftChangeCount, paymentMethodDrafts } from "../src/lib/payment-method-draft";
-import type { Payment, PaymentMethod } from "../src/lib/types";
+import type { Category, Payment, PaymentMethod } from "../src/lib/types";
 import { createPayment } from "../src/lib/payment";
 
 const databaseName = "payment-manager-local";
@@ -46,6 +50,7 @@ function payment(id: string): Payment {
     paymentMethodId: "default-method-0",
     title: "テスト",
     groupId: null,
+    categoryId: null,
     paidAt: timestamp,
     createdAt: timestamp,
     updatedAt: timestamp,
@@ -66,6 +71,11 @@ function group(id: string) {
   };
 }
 
+function category(id: string): Category {
+  const timestamp = "2026-01-01T00:00:00.000Z";
+  return { id, name: "交通費", isActive: true, createdAt: timestamp, updatedAt: timestamp, deletedAt: null };
+}
+
 describe("IndexedDB entity/outbox atomicity", () => {
   afterAll(async () => {
     await new Promise<void>((resolve) => {
@@ -74,6 +84,26 @@ describe("IndexedDB entity/outbox atomicity", () => {
       request.onerror = () => resolve();
       request.onblocked = () => resolve();
     });
+  });
+
+  it("upgrades an existing v1 database without deleting payments, defaulting categories to null", async () => {
+    const legacy = { ...payment("v1-before-categories") } as Partial<Payment>;
+    delete legacy.categoryId;
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open(databaseName, 1);
+      request.onupgradeneeded = () => {
+        const oldStores = ["payments", "groups", "paymentMethods", "settings", "outbox", "syncState"];
+        oldStores.forEach((name) => request.result.createObjectStore(name, { keyPath: "id" }));
+        request.transaction?.objectStore("payments").put(legacy);
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    db.close();
+
+    expect(await getPayment(legacy.id!)).toMatchObject({ id: legacy.id, categoryId: null });
+    expect(await listCategories()).toEqual([]);
+    expect((await listPayments()).find((item) => item.id === legacy.id)?.categoryId).toBeNull();
   });
 
   it("commits the payment and its outbox operation together", async () => {
@@ -227,6 +257,48 @@ describe("IndexedDB entity/outbox atomicity", () => {
     expect((await getSettings())?.currentGroupId).toBeNull();
     expect((await listGroups()).some((item) => item.id === createdGroup.id)).toBe(false);
     expect((await listOutbox()).some((entry) => entry.entityId === createdGroup.id && entry.type === "GROUP_DELETE")).toBe(true);
+  });
+
+  it("maintains independent category and group associations across archive and logical category delete", async () => {
+    const createdGroup = group("independent-group");
+    const createdCategory = category("independent-category");
+    const saved = { ...payment("category-group-payment"), groupId: createdGroup.id, categoryId: createdCategory.id };
+    await saveGroup(createdGroup);
+    await saveCategory(createdCategory);
+    await savePayment(saved);
+
+    expect(await getCategory(createdCategory.id)).toEqual(createdCategory);
+    expect(await listCategories()).toContainEqual(createdCategory);
+    expect(await getPayment(saved.id)).toEqual(saved);
+    expect((await listOutbox()).some((entry) => entry.entityId === createdCategory.id && entry.type === "CATEGORY_UPSERT")).toBe(true);
+
+    const archived = { ...createdCategory, isActive: false, updatedAt: "2026-02-01T00:00:00.000Z" };
+    await saveCategory(archived);
+    expect(await listCategories()).not.toContainEqual(archived);
+    expect(await listCategories(true)).toContainEqual(archived);
+    expect(await getPayment(saved.id)).toMatchObject({ groupId: createdGroup.id, categoryId: createdCategory.id });
+
+    const restored = { ...archived, isActive: true, updatedAt: "2026-03-01T00:00:00.000Z" };
+    await saveCategory(restored);
+    expect(await listCategories()).toContainEqual(restored);
+
+    await removeCategory(createdCategory.id);
+    expect(await getCategory(createdCategory.id)).toMatchObject({ isActive: false, deletedAt: expect.any(String) });
+    expect((await listCategories(true)).some((entry) => entry.id === createdCategory.id)).toBe(true);
+    expect(await getPayment(saved.id)).toMatchObject({ groupId: createdGroup.id, categoryId: createdCategory.id });
+    expect((await listOutbox()).some((entry) => entry.entityId === createdCategory.id && entry.type === "CATEGORY_DELETE")).toBe(true);
+  });
+
+  it("rolls back a category write if its outbox operation fails", async () => {
+    const saved = category("category-atomic-rollback");
+    const add = vi.spyOn(IDBObjectStore.prototype, "add").mockImplementation(function (this: IDBObjectStore) {
+      if (this.name === "outbox") throw new Error("simulated outbox failure");
+      throw new Error("unexpected object store");
+    });
+    await expect(saveCategory(saved)).rejects.toThrow("simulated outbox failure");
+    add.mockRestore();
+    expect(await getCategory(saved.id)).toBeUndefined();
+    expect((await listOutbox()).some((entry) => entry.entityId === saved.id)).toBe(false);
   });
 
   it("notifies subscribers after an outbox-backed write commits", async () => {
@@ -607,6 +679,38 @@ describe("IndexedDB entity/outbox atomicity", () => {
     expect(await getSyncState()).toMatchObject({ cursor: "remote-cursor", lastSyncedAt: expect.any(String) });
     expect(listener).toHaveBeenCalledWith({ kind: "payments", entityId: remote.id, source: "remote" });
     unsubscribe();
+  });
+
+  it("applies remote category changes without creating local outbox operations", async () => {
+    const remote = category("remote-category-sync");
+    const listener = vi.fn();
+    const unsubscribe = subscribeToLocalDataChanges(listener);
+    const before = (await listOutbox()).filter((entry) => entry.entityId === remote.id);
+    await applyRemoteChanges([
+      { type: "CATEGORY_UPSERT", entityId: remote.id, payload: remote },
+    ], "remote-category-cursor", await getSyncState());
+
+    expect(await getCategory(remote.id)).toEqual(remote);
+    expect((await listOutbox()).filter((entry) => entry.entityId === remote.id)).toEqual(before);
+    expect(listener).toHaveBeenCalledWith({ kind: "categories", entityId: remote.id, source: "remote" });
+    unsubscribe();
+  });
+
+  it("keeps an existing category when a newer legacy remote payment omits categoryId", async () => {
+    const createdCategory = category("category-legacy-pull");
+    const local = { ...payment("category-legacy-payment"), categoryId: createdCategory.id, updatedAt: "2026-09-07T00:01:00.000Z" };
+    await saveCategory(createdCategory);
+    await savePayment(local);
+    const { categoryId: _omitted, ...legacyPayload } = { ...local, amount: 2000, updatedAt: "2026-09-07T00:02:00.000Z" };
+    await applyRemoteChanges([
+      { type: "PAYMENT_UPSERT", entityId: local.id, payload: legacyPayload },
+    ], "legacy-category-cursor", await getSyncState());
+    expect(await getPayment(local.id)).toMatchObject({ amount: 2000, categoryId: createdCategory.id });
+
+    await applyRemoteChanges([
+      { type: "PAYMENT_UPSERT", entityId: local.id, payload: { ...legacyPayload, categoryId: null, updatedAt: "2026-09-07T00:03:00.000Z" } },
+    ], "clear-category-cursor", await getSyncState());
+    expect(await getPayment(local.id)).toMatchObject({ amount: 2000, categoryId: null });
   });
 
   it("keeps a local secret flag when a newer legacy remote update omits the field", async () => {

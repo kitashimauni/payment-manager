@@ -115,6 +115,30 @@ export const paymentMethods = pgTable(
   ],
 );
 
+/** Custom expense categories are independent of Groups and Payment Methods. */
+export const categories = pgTable(
+  "categories",
+  {
+    id: text("id").notNull(),
+    userId: text("user_id").notNull(),
+    name: varchar("name", { length: 80 }).notNull(),
+    isActive: boolean("is_active").notNull().default(true),
+    ...timestampColumns,
+    syncVersion: syncVersionColumn(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.id] }),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "categories_user_id_users_id_fk",
+    }).onDelete("cascade"),
+    index("categories_user_updated_at_idx").on(table.userId, table.updatedAt, table.id),
+    index("categories_user_sync_version_idx").on(table.userId, table.syncVersion),
+    check("categories_name_not_blank", sql`length(btrim(${table.name})) > 0`),
+  ],
+);
+
 export const payments = pgTable(
   "payments",
   {
@@ -125,6 +149,7 @@ export const payments = pgTable(
     title: varchar("title", { length: 200 }),
     isSecret: boolean("is_secret").notNull().default(false),
     groupId: text("group_id"),
+    categoryId: text("category_id"),
     paidAt: timestamp("paid_at", { withTimezone: true, mode: "date" }).notNull(),
     ...timestampColumns,
     syncVersion: syncVersionColumn(),
@@ -146,10 +171,16 @@ export const payments = pgTable(
       foreignColumns: [groups.userId, groups.id],
       name: "payments_user_group_fk",
     }).onDelete("restrict"),
+    foreignKey({
+      columns: [table.userId, table.categoryId],
+      foreignColumns: [categories.userId, categories.id],
+      name: "payments_user_category_fk",
+    }).onDelete("restrict"),
     index("payments_user_paid_at_idx").on(table.userId, table.paidAt, table.id),
     index("payments_user_updated_at_idx").on(table.userId, table.updatedAt, table.id),
     index("payments_user_sync_version_idx").on(table.userId, table.syncVersion),
     index("payments_group_paid_at_idx").on(table.groupId, table.paidAt),
+    index("payments_user_category_paid_at_idx").on(table.userId, table.categoryId, table.paidAt),
     check("payments_amount_positive", sql`${table.amount} > 0`),
   ],
 );
@@ -187,6 +218,8 @@ export type Group = typeof groups.$inferSelect;
 export type NewGroup = typeof groups.$inferInsert;
 export type PaymentMethod = typeof paymentMethods.$inferSelect;
 export type NewPaymentMethod = typeof paymentMethods.$inferInsert;
+export type Category = typeof categories.$inferSelect;
+export type NewCategory = typeof categories.$inferInsert;
 export type Payment = typeof payments.$inferSelect;
 export type NewPayment = typeof payments.$inferInsert;
 export type UserSettings = typeof userSettings.$inferSelect;

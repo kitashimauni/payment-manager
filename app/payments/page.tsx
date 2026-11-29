@@ -1,9 +1,9 @@
 "use client";
 
 import { useEffect, useMemo, useState, type ChangeEvent } from "react";
-import { bulkUpdatePayments, listGroups, listPaymentMethods, listPayments, seedDefaultData, subscribeToLocalDataChanges, type PaymentBulkUpdate } from "@/lib/db";
+import { bulkUpdatePayments, listCategories, listGroups, listPaymentMethods, listPayments, seedDefaultData, subscribeToLocalDataChanges, type PaymentBulkUpdate } from "@/lib/db";
 import { formatYen } from "@/lib/format";
-import type { Group, Payment, PaymentMethod } from "@/lib/types";
+import type { Category, Group, Payment, PaymentMethod } from "@/lib/types";
 import { PaymentDateHeading, PaymentList } from "@/components/payment-list";
 import {
   ALL_FILTER,
@@ -12,6 +12,7 @@ import {
   isPaymentSearchActive,
   isPaymentAmountFilterValid,
   NO_GROUP_FILTER,
+  NO_CATEGORY_FILTER,
   type PaymentSearchFilters,
 } from "@/lib/payment-search";
 import { formatSummaryPeriod, getMonthPeriod, isSummaryPeriodValid, summarizePayments, type PaymentSummaryRow, type SummaryPeriod } from "@/lib/payment-summary";
@@ -33,6 +34,7 @@ export default function PaymentsPage() {
   const [payments, setPayments] = useState<Payment[]>([]);
   const [groups, setGroups] = useState<Group[]>([]);
   const [methods, setMethods] = useState<PaymentMethod[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
   const [filters, setFilters] = useState<PaymentSearchFilters>(DEFAULT_PAYMENT_SEARCH_FILTERS);
   const [showSecrets, setShowSecrets] = useState(false);
   const [summaryPeriodMode, setSummaryPeriodMode] = useState<SummaryPeriodMode>("current");
@@ -45,10 +47,11 @@ export default function PaymentsPage() {
 
   async function refresh() {
     await seedDefaultData();
-    const [nextPayments, nextGroups, nextMethods] = await Promise.all([listPayments(), listGroups(), listPaymentMethods(true)]);
+    const [nextPayments, nextGroups, nextMethods, nextCategories] = await Promise.all([listPayments(), listGroups(), listPaymentMethods(true), listCategories(true)]);
     setPayments(nextPayments);
     setGroups(nextGroups);
     setMethods(nextMethods);
+    setCategories(nextCategories);
     setLoading(false);
   }
 
@@ -100,7 +103,7 @@ export default function PaymentsPage() {
     if (summaryPeriodMode === "custom") return customSummaryPeriod;
     return getMonthPeriod(summaryReferenceDate);
   }, [customSummaryPeriod, summaryPeriodMode, summaryReferenceDate]);
-  const summary = useMemo(() => summarizePayments(payments, groups, methods, summaryPeriod), [groups, methods, payments, summaryPeriod]);
+  const summary = useMemo(() => summarizePayments(payments, groups, methods, summaryPeriod, categories), [groups, methods, payments, summaryPeriod, categories]);
   const hasInvalidCustomPeriod = summaryPeriodMode === "custom" && !isSummaryPeriodValid(summaryPeriod);
   const hasIncompleteCustomPeriod = summaryPeriodMode === "custom" && (!summaryPeriod.fromDate || !summaryPeriod.toDate);
   const hasReversedCustomPeriod = summaryPeriodMode === "custom" && summaryPeriod.fromDate > summaryPeriod.toDate;
@@ -181,6 +184,13 @@ export default function PaymentsPage() {
     await applyBulkUpdate({ paymentMethodId: value });
   }
 
+  async function updateCategory(event: ChangeEvent<HTMLSelectElement>) {
+    const value = event.target.value;
+    event.target.value = "";
+    if (!value) return;
+    await applyBulkUpdate({ categoryId: value === NO_CATEGORY_FILTER ? null : value });
+  }
+
   async function deleteSelected() {
     if (selectedVisibleIds.length === 0 || bulkBusy) return;
     if (!window.confirm(`選択した${selectedVisibleIds.length}件の支払いを削除しますか？`)) return;
@@ -190,7 +200,7 @@ export default function PaymentsPage() {
   return (
     <div className="page-narrow">
       <div className="page-header">
-        <div><div className="eyebrow">Payment history</div><h1>支払い履歴</h1><p className="lede">名目や金額、期間、グループからすぐに探せます。</p></div>
+        <div><div className="eyebrow">Payment history</div><h1>支払い履歴</h1><p className="lede">名目や金額、期間、グループ、カテゴリからすぐに探せます。</p></div>
       </div>
       <section className="panel search-panel" aria-labelledby="payment-search-heading">
         <div className="panel-heading search-panel-heading">
@@ -235,6 +245,14 @@ export default function PaymentsPage() {
               {methods.map((method) => <option key={method.id} value={method.id}>{method.name}{!method.isActive || method.deletedAt ? "（アーカイブ済み）" : ""}</option>)}
             </select>
           </label>
+          <label className="field" htmlFor="payment-search-category">
+            <span className="field-label">カテゴリ</span>
+            <select id="payment-search-category" className="select-input" value={filters.categoryId} onChange={(event) => updateFilter("categoryId", event.target.value)}>
+              <option value={ALL_FILTER}>すべて</option>
+              <option value={NO_CATEGORY_FILTER}>未分類</option>
+              {categories.map((category) => <option value={category.id} key={category.id}>{category.name}{!category.isActive || category.deletedAt ? "（アーカイブ済み）" : ""}</option>)}
+            </select>
+          </label>
         </div>
         <label className="secret-option secret-history-toggle" htmlFor="show-secret-payments"><input id="show-secret-payments" type="checkbox" checked={showSecrets} onChange={(event) => setShowSecrets(event.target.checked)} />シークレットを表示</label>
         <p className="helper-text secret-help">通常はシークレット支払いを履歴・検索結果から隠します。この表示設定は画面を開き直すと解除されます。</p>
@@ -252,6 +270,11 @@ export default function PaymentsPage() {
           <select className="select-input bulk-action-input" aria-label="支払い方法を一括変更" defaultValue="" onChange={(event) => void updatePaymentMethod(event)} disabled={selectedVisibleIds.length === 0 || bulkBusy}>
             <option value="">支払い方法を変更…</option>
             {methods.filter((method) => method.isActive && !method.deletedAt).map((method) => <option key={method.id} value={method.id}>{method.name}</option>)}
+          </select>
+          <select className="select-input bulk-action-input" aria-label="カテゴリを一括変更" defaultValue="" onChange={(event) => void updateCategory(event)} disabled={selectedVisibleIds.length === 0 || bulkBusy}>
+            <option value="">カテゴリを変更…</option>
+            <option value={NO_CATEGORY_FILTER}>未分類</option>
+            {categories.filter((category) => category.isActive && !category.deletedAt).map((category) => <option value={category.id} key={category.id}>{category.name}</option>)}
           </select>
           <button className="danger-button" type="button" onClick={() => void deleteSelected()} disabled={selectedVisibleIds.length === 0 || bulkBusy}>選択を削除</button>
           <button className="small-button" type="button" onClick={clearSelection} disabled={selectedVisibleIds.length === 0 || bulkBusy}>選択を解除</button>
@@ -277,6 +300,7 @@ export default function PaymentsPage() {
           </div>
           <div className="summary-breakdowns">
             <SummaryBreakdown title="グループ別" rows={summary.byGroup} />
+            <SummaryBreakdown title="カテゴリ別" rows={summary.byCategory} />
             <SummaryBreakdown title="支払い方法別" rows={summary.byPaymentMethod} />
           </div>
         </>}
@@ -284,7 +308,7 @@ export default function PaymentsPage() {
       {loading ? <div className="loading-state">履歴を読み込んでいます…</div> : grouped.length === 0 ? <div className="panel"><div className="empty-state">この条件の支払いはありません。</div></div> : grouped.map(([date, items]) => (
         <section className="history-section" key={date}>
           <PaymentDateHeading value={items[0].paidAt} />
-          <PaymentList payments={items} paymentMethods={methods} groups={groups} selectable selectedPaymentIds={selectedPaymentIds} onTogglePayment={togglePaymentSelection} />
+          <PaymentList payments={items} paymentMethods={methods} groups={groups} categories={categories} selectable selectedPaymentIds={selectedPaymentIds} onTogglePayment={togglePaymentSelection} />
         </section>
       ))}
     </div>

@@ -19,6 +19,7 @@ function payment(id: string, overrides: Partial<Payment> = {}): Payment {
     paymentMethodId: "default-method-0",
     title: id,
     groupId: null,
+    categoryId: null,
     paidAt: timestamp,
     createdAt: timestamp,
     updatedAt: timestamp,
@@ -63,6 +64,20 @@ describe("bulk payment updates", () => {
     expect(await bulkUpdatePayments([secret.id], { groupId: "updated" })).toEqual({ updated: 1 });
     expect(await getPayment(secret.id)).toMatchObject({ isSecret: true, groupId: "updated" });
     expect((await listOutbox()).some((entry) => entry.entityId === secret.id && (entry.payload as Payment)?.isSecret === true)).toBe(true);
+  });
+
+  it("updates only chosen payments' categories independently from groups and supports unclassified", async () => {
+    const first = payment("bulk-category-first", { groupId: "trip", categoryId: "food" });
+    const other = payment("bulk-category-other", { groupId: "trip", categoryId: "transport" });
+    await savePayment(first);
+    await savePayment(other);
+    expect(await bulkUpdatePayments([first.id], { categoryId: "transport" })).toEqual({ updated: 1 });
+    expect(await getPayment(first.id)).toMatchObject({ groupId: "trip", categoryId: "transport" });
+    expect(await getPayment(other.id)).toEqual(other);
+    expect((await listOutbox()).some((entry) => entry.entityId === first.id && (entry.payload as Payment)?.categoryId === "transport")).toBe(true);
+
+    expect(await bulkUpdatePayments([first.id], { categoryId: null })).toEqual({ updated: 1 });
+    expect(await getPayment(first.id)).toMatchObject({ groupId: "trip", categoryId: null });
   });
 
   it("logically deletes only selected active payments", async () => {

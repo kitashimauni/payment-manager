@@ -1,4 +1,5 @@
 import type {
+  Category,
   Group,
   OutboxEntry,
   OutboxOperationType,
@@ -15,10 +16,11 @@ import { parseSyncPullResponse, parseSyncPushResponse } from "./sync";
 import type { PaymentExportData } from "./payment-export";
 
 const DB_NAME = "payment-manager-local";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_NAMES = [
   "payments",
   "groups",
+  "categories",
   "paymentMethods",
   "settings",
   "outbox",
@@ -258,11 +260,12 @@ function isNewerImport<T extends { updatedAt: string }>(incoming: T, current: T 
 
 export function importPaymentBackup(data: PaymentExportData) {
   const changes: LocalDataChange[] = [];
-  return runWriteTransaction<PaymentImportResult>(["groups", "paymentMethods", "payments", "settings", "outbox"], (transaction, complete, fail) => {
+  return runWriteTransaction<PaymentImportResult>(["groups", "categories", "paymentMethods", "payments", "settings", "outbox"], (transaction, complete, fail) => {
     let applied = 0;
     let skipped = 0;
     const requests = [
       ...data.groups.map((group) => ({ storeName: "groups" as const, value: group, upsert: "GROUP_UPSERT" as const, deleted: "GROUP_DELETE" as const })),
+      ...data.categories.map((category) => ({ storeName: "categories" as const, value: category, upsert: "CATEGORY_UPSERT" as const, deleted: "CATEGORY_DELETE" as const })),
       ...data.paymentMethods.map((method) => ({ storeName: "paymentMethods" as const, value: method, upsert: "PAYMENT_METHOD_UPSERT" as const, deleted: undefined })),
       ...data.payments.map((payment) => ({ storeName: "payments" as const, value: normalizePayment(payment), upsert: "PAYMENT_UPSERT" as const, deleted: "PAYMENT_DELETE" as const })),
       ...(data.settings ? [{ storeName: "settings" as const, value: data.settings, upsert: "SETTINGS_UPSERT" as const, deleted: undefined }] : []),
@@ -357,6 +360,7 @@ export function savePayment(payment: Payment) {
 
 export type PaymentBulkUpdate = {
   groupId?: string | null;
+  categoryId?: string | null;
   paymentMethodId?: string;
   delete?: boolean;
 };
@@ -368,10 +372,11 @@ export type PaymentBulkUpdateResult = {
 export function bulkUpdatePayments(paymentIds: readonly string[], update: PaymentBulkUpdate) {
   const ids = new Set(paymentIds.filter((id) => id.trim().length > 0));
   const hasGroupUpdate = Object.prototype.hasOwnProperty.call(update, "groupId");
+  const hasCategoryUpdate = Object.prototype.hasOwnProperty.call(update, "categoryId");
   const hasMethodUpdate = Object.prototype.hasOwnProperty.call(update, "paymentMethodId");
   const shouldDelete = update.delete === true;
 
-  if (ids.size === 0 || (!hasGroupUpdate && !hasMethodUpdate && !shouldDelete)) return Promise.resolve({ updated: 0 });
+  if (ids.size === 0 || (!hasGroupUpdate && !hasCategoryUpdate && !hasMethodUpdate && !shouldDelete)) return Promise.resolve({ updated: 0 });
   if (hasMethodUpdate && (!update.paymentMethodId || update.paymentMethodId.trim().length === 0)) return Promise.reject(new Error("支払い方法を指定してください。"));
   const changes: LocalDataChange[] = [];
 
@@ -384,6 +389,7 @@ export function bulkUpdatePayments(paymentIds: readonly string[], update: Paymen
         selected.forEach((payment) => {
           const nextPayment: Payment = { ...normalizePayment(payment), updatedAt: timestamp };
           if (hasGroupUpdate) nextPayment.groupId = update.groupId ?? null;
+          if (hasCategoryUpdate) nextPayment.categoryId = update.categoryId ?? null;
           if (hasMethodUpdate) nextPayment.paymentMethodId = update.paymentMethodId as string;
           if (shouldDelete) nextPayment.deletedAt = timestamp;
           transaction.objectStore("payments").put(nextPayment);
@@ -427,6 +433,52 @@ export function removePayment(id: string) {
   }).then((removed) => {
     notifyOutboxChanged();
     notifyLocalDataChanged({ kind: "payments", entityId: id, source: "local" });
+    return removed;
+  });
+}
+
+/** Archived categories remain in the catalog to label older payments. */
+export async function listCategories(includeArchived = false) {
+  const categories = await getAll<Category>("categories");
+  return categories
+    .filter((category) => includeArchived || (category.isActive && !category.deletedAt))
+    .sort((a, b) => a.name.localeCompare(b.name, "ja") || a.id.localeCompare(b.id));
+}
+
+export function getCategory(id: string) {
+  return get<Category>("categories", id);
+}
+
+export function saveCategory(category: Category) {
+  return saveWithOutbox("categories", category.deletedAt ? "CATEGORY_DELETE" : "CATEGORY_UPSERT", category);
+}
+
+/** Logical deletion only: references from historical payments are retained. */
+export function removeCategory(id: string) {
+  return runWriteTransaction(["categories", "outbox"], (transaction, complete, fail) => {
+    const request = transaction.objectStore("categories").get(id);
+    request.onsuccess = () => {
+      try {
+        const category = request.result as Category | undefined;
+        if (!category || category.deletedAt) {
+          complete(false);
+          return;
+        }
+        const timestamp = now();
+        const deleted: Category = { ...category, isActive: false, deletedAt: timestamp, updatedAt: timestamp };
+        transaction.objectStore("categories").put(deleted);
+        addOutboxOperation(transaction, "CATEGORY_DELETE", id, deleted);
+        complete(true);
+      } catch (cause) {
+        fail(cause);
+      }
+    };
+    request.onerror = () => fail(request.error ?? new Error("Category lookup failed"));
+  }).then((removed) => {
+    if (removed) {
+      notifyOutboxChanged();
+      notifyLocalDataChanged({ kind: "categories", entityId: id, source: "local" });
+    }
     return removed;
   });
 }
@@ -786,13 +838,16 @@ export async function getSyncState() {
   };
 }
 
-type LocalSyncEntity = Group | PaymentMethod | Payment | UserSettings;
+type LocalSyncEntity = Group | Category | PaymentMethod | Payment | UserSettings;
 
 function changeEntityKey(change: SyncChange) {
   switch (change.type) {
     case "GROUP_UPSERT":
     case "GROUP_DELETE":
       return `group:${change.entityId}`;
+    case "CATEGORY_UPSERT":
+    case "CATEGORY_DELETE":
+      return `category:${change.entityId}`;
     case "PAYMENT_METHOD_UPSERT":
       return `payment-method:${change.entityId}`;
     case "PAYMENT_UPSERT":
@@ -808,6 +863,9 @@ function outboxEntityKey(entry: OutboxEntry) {
     case "GROUP_UPSERT":
     case "GROUP_DELETE":
       return `group:${entry.entityId}`;
+    case "CATEGORY_UPSERT":
+    case "CATEGORY_DELETE":
+      return `category:${entry.entityId}`;
     case "PAYMENT_METHOD_UPSERT":
       return `payment-method:${entry.entityId}`;
     case "PAYMENT_UPSERT":
@@ -823,6 +881,9 @@ function remoteEntity(change: SyncChange): { storeName: LocalEntityStoreName; va
     case "GROUP_UPSERT":
     case "GROUP_DELETE":
       return { storeName: "groups", value: change.payload };
+    case "CATEGORY_UPSERT":
+    case "CATEGORY_DELETE":
+      return { storeName: "categories", value: change.payload };
     case "PAYMENT_METHOD_UPSERT":
       return { storeName: "paymentMethods", value: change.payload };
     case "PAYMENT_UPSERT":
@@ -845,10 +906,11 @@ function shouldApplyRemote(local: LocalSyncEntity | undefined, remote: LocalSync
 
 export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | null, baseSyncState: SyncState) {
   return runWriteTransaction<LocalDataChange[]>(
-    ["payments", "groups", "paymentMethods", "settings", "outbox", "syncState"],
+    ["payments", "groups", "categories", "paymentMethods", "settings", "outbox", "syncState"],
     (transaction, complete, fail) => {
-      let pendingReads = 6;
+      let pendingReads = 7;
       let groups: Group[] = [];
+      let categories: Category[] = [];
       let paymentMethods: PaymentMethod[] = [];
       let payments: Payment[] = [];
       let settings: UserSettings[] = [];
@@ -862,6 +924,7 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
         try {
           const localByKey = new Map<string, LocalSyncEntity>();
           groups.forEach((value) => localByKey.set(`group:${value.id}`, value));
+          categories.forEach((value) => localByKey.set(`category:${value.id}`, value));
           paymentMethods.forEach((value) => localByKey.set(`payment-method:${value.id}`, value));
           payments.forEach((value) => localByKey.set(`payment:${value.id}`, value));
           settings.forEach((value) => localByKey.set("settings:local", value));
@@ -871,10 +934,15 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
 
           for (const change of changes) {
             const remote = remoteEntity(change);
-            if ((change.type === "PAYMENT_UPSERT" || change.type === "PAYMENT_DELETE") &&
-              change.payload.isSecret === undefined) {
+            if (change.type === "PAYMENT_UPSERT" || change.type === "PAYMENT_DELETE") {
               const previous = localByKey.get(changeEntityKey(change)) as Payment | undefined;
-              remote.value = { ...(remote.value as Payment), isSecret: previous?.isSecret === true };
+              remote.value = {
+                ...(remote.value as Payment),
+                // Missing fields in older servers are not an instruction to
+                // clear the values created by a newer client.
+                isSecret: change.payload.isSecret === undefined ? previous?.isSecret === true : change.payload.isSecret,
+                categoryId: change.payload.categoryId === undefined ? previous?.categoryId ?? null : change.payload.categoryId,
+              };
             }
             if (!shouldApplyRemote(localByKey.get(changeEntityKey(change)), remote.value, pendingKeys.has(changeEntityKey(change)))) {
               continue;
@@ -910,6 +978,7 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
       };
 
       readAll<Group>("groups", (values) => { groups = values; });
+      readAll<Category>("categories", (values) => { categories = values; });
       readAll<PaymentMethod>("paymentMethods", (values) => { paymentMethods = values; });
       readAll<Payment>("payments", (values) => { payments = values; });
       readAll<UserSettings>("settings", (values) => { settings = values; });

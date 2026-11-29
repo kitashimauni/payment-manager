@@ -6,6 +6,7 @@ export type Payment = {
   paymentMethodId: string;
   title: string | null;
   groupId: string | null;
+  categoryId: string | null;
   /** Display-only privacy flag; not encryption or access control. */
   isSecret: boolean;
   paidAt: string;
@@ -33,6 +34,16 @@ export type Group = {
   deletedAt: string | null;
 };
 
+/** Independent, user-defined expense classification (not a Group). */
+export type Category = {
+  id: string;
+  name: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+};
+
 export type UserSettings = {
   id: "local";
   currentGroupId: string | null;
@@ -45,6 +56,8 @@ export type OutboxOperationType =
   | "PAYMENT_DELETE"
   | "GROUP_UPSERT"
   | "GROUP_DELETE"
+  | "CATEGORY_UPSERT"
+  | "CATEGORY_DELETE"
   | "PAYMENT_METHOD_UPSERT"
   | "SETTINGS_UPSERT";
 
@@ -56,11 +69,12 @@ export type OutboxEntry = {
   createdAt: string;
 };
 
-/** Older remote servers may omit the display-only secret flag. */
-export type SyncPaymentPayload = Omit<Payment, "isSecret"> & { isSecret?: boolean };
+/** Older remote servers may omit fields added after the initial Payment schema. */
+export type SyncPaymentPayload = Omit<Payment, "isSecret" | "categoryId"> & { isSecret?: boolean; categoryId?: string | null };
 
 export type SyncChange =
   | { type: "GROUP_UPSERT" | "GROUP_DELETE"; entityId: string; payload: Group }
+  | { type: "CATEGORY_UPSERT" | "CATEGORY_DELETE"; entityId: string; payload: Category }
   | { type: "PAYMENT_METHOD_UPSERT"; entityId: string; payload: PaymentMethod }
   | { type: "PAYMENT_UPSERT" | "PAYMENT_DELETE"; entityId: string; payload: SyncPaymentPayload }
   | { type: "SETTINGS_UPSERT"; entityId: "local"; payload: UserSettings };
@@ -87,4 +101,5 @@ export type SyncState = {
 export type PaymentWithRelations = Payment & {
   paymentMethod?: PaymentMethod;
   group?: Group;
+  category?: Category;
 };

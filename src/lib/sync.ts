@@ -79,6 +79,9 @@ function paymentChange(type: "PAYMENT_UPSERT" | "PAYMENT_DELETE", entityId: stri
       // retain an existing local flag; truly new legacy records default false.
       ...(payload.isSecret === undefined ? {} : { isSecret: booleanValue(payload.isSecret, "change.payload.isSecret") }),
       groupId: nullableString(payload.groupId, "change.payload.groupId"),
+      // Preserve omission from servers predating category support; remote apply
+      // needs to distinguish it from an explicit unassignment (null).
+      ...(payload.categoryId === undefined ? {} : { categoryId: nullableString(payload.categoryId, "change.payload.categoryId") }),
       paidAt: isoDate(payload.paidAt, "change.payload.paidAt"),
     },
   };
@@ -123,6 +126,23 @@ function paymentMethodChange(entityId: string, value: unknown): SyncChange {
   };
 }
 
+function categoryChange(type: "CATEGORY_UPSERT" | "CATEGORY_DELETE", entityId: string, value: unknown): SyncChange {
+  const payload = record(value, "change.payload");
+  if (payload.id !== entityId) throw new SyncResponseValidationError("change.entityId must match payload.id");
+  const name = stringValue(payload.name, "change.payload.name", 80);
+  if (name.trim().length === 0) throw new SyncResponseValidationError("change.payload.name must not be blank");
+  return {
+    type,
+    entityId,
+    payload: {
+      ...timestamps(payload, "change.payload"),
+      id: stringValue(payload.id, "change.payload.id"),
+      name,
+      isActive: booleanValue(payload.isActive, "change.payload.isActive"),
+    },
+  };
+}
+
 function settingsChange(entityId: string, value: unknown): SyncChange {
   if (entityId !== "local") throw new SyncResponseValidationError("settings entityId must be local");
   const payload = record(value, "change.payload");
@@ -149,6 +169,9 @@ function parseChange(value: unknown): SyncChange {
       return groupChange(type, entityId, change.payload);
     case "PAYMENT_METHOD_UPSERT":
       return paymentMethodChange(entityId, change.payload);
+    case "CATEGORY_UPSERT":
+    case "CATEGORY_DELETE":
+      return categoryChange(type, entityId, change.payload);
     case "PAYMENT_UPSERT":
     case "PAYMENT_DELETE":
       return paymentChange(type, entityId, change.payload);

@@ -89,6 +89,30 @@ describe("authenticated push payload validation", () => {
     ] })).toThrow("payload.isSecret must be a boolean");
   });
 
+  it("validates category writes and preserves legacy payment category omission", () => {
+    const category = {
+      id: "category-1", name: "交通費", isActive: true,
+      createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    };
+    const result = parsePushRequest({ operations: [
+      operation({ id: "category-operation", type: "CATEGORY_UPSERT", entityId: "category-1", payload: category }),
+      operation({ id: "categorized-payment", payload: { ...operation().payload, categoryId: "category-1" } }),
+    ] });
+    expect(result.operations[0]).toMatchObject({ type: "CATEGORY_UPSERT", payload: category });
+    expect(result.operations[1]).toMatchObject({ type: "PAYMENT_UPSERT", payload: { categoryId: "category-1" } });
+
+    const legacy = parsePushRequest({ operations: [operation()] }).operations[0];
+    if (legacy.type !== "PAYMENT_UPSERT") throw new Error("expected payment");
+    expect(legacy.payload.categoryId).toBeUndefined();
+    const unclassified = parsePushRequest({ operations: [operation({ payload: { ...operation().payload, categoryId: null } })] }).operations[0];
+    if (unclassified.type !== "PAYMENT_UPSERT") throw new Error("expected payment");
+    expect(unclassified.payload.categoryId).toBeNull();
+
+    expect(() => parsePushRequest({ operations: [operation({ payload: { ...operation().payload, categoryId: 123 } })] })).toThrow("payload.categoryId");
+    expect(() => parsePushRequest({ operations: [operation({ id: "bad-category", type: "CATEGORY_UPSERT", entityId: "category-1", payload: { ...category, name: "  " } })] })).toThrow("payload.name must not be blank");
+    expect(() => parsePushRequest({ operations: [operation({ id: "bad-category-active", type: "CATEGORY_DELETE", entityId: "category-1", payload: { ...category, isActive: "true" } })] })).toThrow("payload.isActive must be a boolean");
+  });
+
   it("rejects malformed operations before opening a database transaction", () => {
     expect(() =>
       parsePushRequest({

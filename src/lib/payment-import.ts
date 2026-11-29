@@ -1,6 +1,6 @@
 import type { PaymentExportData, PaymentExportRecord } from "./payment-export";
 import { defaultPaymentMethodName } from "./default-payment-methods";
-import type { Group, Payment, PaymentMethod, UserSettings } from "./types";
+import type { Category, Group, Payment, PaymentMethod, UserSettings } from "./types";
 
 type ImportRecord = Record<string, unknown>;
 
@@ -77,7 +77,7 @@ function uniqueIds(records: Array<{ id: string }>, label: string) {
   return ids;
 }
 
-function parsePayment(value: unknown, index: number): PaymentExportRecord {
+function parsePayment(value: unknown, index: number, schemaVersion: 1 | 2): PaymentExportRecord {
   if (!isRecord(value)) throw new Error(`payments[${index}]が正しくありません。`);
   const payment: PaymentExportRecord = {
     id: requiredString(value, "id", `payments[${index}].id`, 200),
@@ -85,6 +85,7 @@ function parsePayment(value: unknown, index: number): PaymentExportRecord {
     paymentMethodId: requiredString(value, "paymentMethodId", `payments[${index}].paymentMethodId`, 200),
     title: nullableString(value, "title", `payments[${index}].title`, 200),
     groupId: nullableId(value, "groupId", `payments[${index}].groupId`, 200),
+    categoryId: schemaVersion === 1 && !hasOwn(value, "categoryId") ? null : nullableId(value, "categoryId", `payments[${index}].categoryId`, 200),
     paidAt: timestamp(value, "paidAt", `payments[${index}].paidAt`),
     createdAt: timestamp(value, "createdAt", `payments[${index}].createdAt`),
     updatedAt: timestamp(value, "updatedAt", `payments[${index}].updatedAt`),
@@ -92,8 +93,22 @@ function parsePayment(value: unknown, index: number): PaymentExportRecord {
     isSecret: optionalBoolean(value, "isSecret", `payments[${index}].isSecret`),
     groupName: nullableString(value, "groupName", `payments[${index}].groupName`, 200),
     paymentMethodName: nullableString(value, "paymentMethodName", `payments[${index}].paymentMethodName`, 200),
+    categoryName: schemaVersion === 1 && !hasOwn(value, "categoryName") ? null : nullableString(value, "categoryName", `payments[${index}].categoryName`, 200),
   };
   return payment;
+}
+
+function parseCategory(value: unknown, index: number): Category {
+  if (!isRecord(value)) throw new Error(`categories[${index}]が正しくありません。`);
+  if (typeof value.isActive !== "boolean") throw new Error(`categories[${index}].isActiveが正しくありません。`);
+  return {
+    id: requiredString(value, "id", `categories[${index}].id`, 200),
+    name: requiredString(value, "name", `categories[${index}].name`, 80),
+    isActive: value.isActive,
+    createdAt: timestamp(value, "createdAt", `categories[${index}].createdAt`),
+    updatedAt: timestamp(value, "updatedAt", `categories[${index}].updatedAt`),
+    deletedAt: nullableTimestamp(value, "deletedAt", `categories[${index}].deletedAt`),
+  };
 }
 
 function parseGroup(value: unknown, index: number): Group {
@@ -201,28 +216,35 @@ function parseSettings(value: unknown): UserSettings | null {
 
 export function parsePaymentBackup(value: unknown): PaymentImportParseResult {
   try {
-    if (!isRecord(value) || value.schemaVersion !== 1) throw new Error("対応していないバックアップ形式です。");
+    if (!isRecord(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2)) throw new Error("対応していないバックアップ形式です。");
+    const schemaVersion = value.schemaVersion;
     const exportedAt = timestamp(value, "exportedAt", "exportedAt");
-    const payments = arrayValue(value, "payments", "payments").map(parsePayment);
+    const payments = arrayValue(value, "payments", "payments").map((payment, index) => parsePayment(payment, index, schemaVersion));
     const hasEntitySnapshot = hasOwn(value, "groups") || hasOwn(value, "paymentMethods") || hasOwn(value, "settings");
-    if (hasEntitySnapshot && (!hasOwn(value, "groups") || !hasOwn(value, "paymentMethods") || !hasOwn(value, "settings"))) {
+    if (schemaVersion === 2 && (!hasOwn(value, "groups") || !hasOwn(value, "paymentMethods") || !hasOwn(value, "categories") || !hasOwn(value, "settings"))) {
+      throw new Error("schemaVersion 2のバックアップには全Entity情報が必要です。");
+    }
+    if (schemaVersion === 1 && hasEntitySnapshot && (!hasOwn(value, "groups") || !hasOwn(value, "paymentMethods") || !hasOwn(value, "settings"))) {
       throw new Error("バックアップのEntity情報が不足しています。対応する旧形式の場合はEntity情報をすべて省略してください。");
     }
     const legacyEntities = hasEntitySnapshot ? null : parseLegacyEntities(payments, exportedAt);
     const groups = legacyEntities?.groups ?? arrayValue(value, "groups", "groups").map(parseGroup);
+    const categories = schemaVersion === 2 ? arrayValue(value, "categories", "categories").map(parseCategory) : [];
     const paymentMethods = legacyEntities?.paymentMethods ?? arrayValue(value, "paymentMethods", "paymentMethods").map(parsePaymentMethod);
     const settings = legacyEntities?.settings ?? parseSettings(value.settings);
     const groupIds = uniqueIds(groups, "groups");
+    const categoryIds = uniqueIds(categories, "categories");
     const paymentMethodIds = uniqueIds(paymentMethods, "paymentMethods");
     uniqueIds(payments, "payments");
 
     payments.forEach((payment, index) => {
       if (payment.groupId && !groupIds.has(payment.groupId)) throw new Error(`payments[${index}]のgroupIdが存在しません。`);
+      if (payment.categoryId && !categoryIds.has(payment.categoryId)) throw new Error(`payments[${index}]のcategoryIdが存在しません。`);
       if (!paymentMethodIds.has(payment.paymentMethodId)) throw new Error(`payments[${index}]のpaymentMethodIdが存在しません。`);
     });
     if (settings?.currentGroupId && !groupIds.has(settings.currentGroupId)) throw new Error("settings.currentGroupIdが存在しません。");
 
-    return { ok: true, data: { schemaVersion: 1, exportedAt, payments, groups, paymentMethods, settings } };
+    return { ok: true, data: { schemaVersion: 2, exportedAt, payments, groups, categories, paymentMethods, settings } };
   } catch (cause) {
     return { ok: false, error: cause instanceof Error ? cause.message : "バックアップの内容を確認できません。" };
   }

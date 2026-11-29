@@ -1,15 +1,17 @@
-import type { Group, Payment, PaymentMethod, UserSettings } from "./types";
+import type { Category, Group, Payment, PaymentMethod, UserSettings } from "./types";
 
 export type PaymentExportRecord = Payment & {
   groupName: string | null;
   paymentMethodName: string | null;
+  categoryName: string | null;
 };
 
 export type PaymentExportData = {
-  schemaVersion: 1;
+  schemaVersion: 2;
   exportedAt: string;
   payments: PaymentExportRecord[];
   groups: Group[];
+  categories: Category[];
   paymentMethods: PaymentMethod[];
   settings: UserSettings | null;
 };
@@ -27,6 +29,8 @@ const csvColumns: Array<{ key: keyof PaymentExportRecord; label: string }> = [
   { key: "updatedAt", label: "updatedAt" },
   { key: "deletedAt", label: "deletedAt" },
   { key: "isSecret", label: "isSecret" },
+  { key: "categoryId", label: "categoryId" },
+  { key: "categoryName", label: "categoryName" },
 ];
 
 export type PaymentCsvExportOptions = { includeSecret?: boolean };
@@ -37,19 +41,23 @@ export function buildPaymentExportData(
   paymentMethods: readonly PaymentMethod[],
   settings: UserSettings | null,
   exportedAt: string,
+  categories: readonly Category[],
 ): PaymentExportData {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     exportedAt,
     payments: payments
       .filter((payment) => !payment.deletedAt)
       .map((payment) => ({
         ...payment,
         isSecret: payment.isSecret === true,
+        categoryId: payment.categoryId ?? null,
         groupName: groups.find((group) => group.id === payment.groupId)?.name ?? null,
         paymentMethodName: paymentMethods.find((method) => method.id === payment.paymentMethodId)?.name ?? null,
+        categoryName: categories.find((category) => category.id === payment.categoryId)?.name ?? null,
       })),
     groups: [...groups],
+    categories: [...categories],
     paymentMethods: [...paymentMethods],
     settings,
   };
@@ -65,7 +73,7 @@ export function serializePaymentExportCsv(data: PaymentExportData, { includeSecr
   const header = csvColumns.map((column) => escapeCsvCell(column.label)).join(",");
   const rows = data.payments
     .filter((payment) => includeSecret || !payment.isSecret)
-    .map((payment) => csvColumns.map((column) => escapeCsvCell(payment[column.key], column.key === "title" || column.key === "groupName" || column.key === "paymentMethodName")).join(","));
+    .map((payment) => csvColumns.map((column) => escapeCsvCell(payment[column.key], column.key === "title" || column.key === "groupName" || column.key === "paymentMethodName" || column.key === "categoryName")).join(","));
   return `\uFEFF${[header, ...rows].join("\r\n")}\r\n`;
 }
 

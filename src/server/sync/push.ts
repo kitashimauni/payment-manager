@@ -5,6 +5,8 @@ const operationTypes = [
   "PAYMENT_DELETE",
   "GROUP_UPSERT",
   "GROUP_DELETE",
+  "CATEGORY_UPSERT",
+  "CATEGORY_DELETE",
   "PAYMENT_METHOD_UPSERT",
   "SETTINGS_UPSERT",
 ] as const satisfies readonly OutboxOperationType[];
@@ -23,6 +25,8 @@ export type PaymentPushPayload = TimestampPayload & {
   /** Omitted by pre-secret clients; preserve the server flag on updates. */
   isSecret?: boolean;
   groupId: string | null;
+  /** Omitted by pre-category clients; preserve existing assignment on updates. */
+  categoryId?: string | null;
   paidAt: string;
 };
 
@@ -39,6 +43,12 @@ export type PaymentMethodPushPayload = TimestampPayload & {
   isActive: boolean;
 };
 
+export type CategoryPushPayload = TimestampPayload & {
+  id: string;
+  name: string;
+  isActive: boolean;
+};
+
 export type SettingsPushPayload = {
   id: "local";
   currentGroupId: string | null;
@@ -49,6 +59,7 @@ export type SettingsPushPayload = {
 export type PushPayload =
   | PaymentPushPayload
   | GroupPushPayload
+  | CategoryPushPayload
   | PaymentMethodPushPayload
   | SettingsPushPayload;
 
@@ -63,6 +74,7 @@ type PushOperationBase<T extends OutboxOperationType, P extends PushPayload> = {
 export type PushOperation =
   | PushOperationBase<"PAYMENT_UPSERT" | "PAYMENT_DELETE", PaymentPushPayload>
   | PushOperationBase<"GROUP_UPSERT" | "GROUP_DELETE", GroupPushPayload>
+  | PushOperationBase<"CATEGORY_UPSERT" | "CATEGORY_DELETE", CategoryPushPayload>
   | PushOperationBase<"PAYMENT_METHOD_UPSERT", PaymentMethodPushPayload>
   | PushOperationBase<"SETTINGS_UPSERT", SettingsPushPayload>;
 
@@ -140,6 +152,7 @@ function paymentPayload(value: unknown): PaymentPushPayload {
     title: nullableString(payload.title, "payload.title"),
     isSecret: payload.isSecret === undefined ? undefined : booleanValue(payload.isSecret, "payload.isSecret"),
     groupId: nullableString(payload.groupId, "payload.groupId"),
+    categoryId: payload.categoryId === undefined ? undefined : nullableString(payload.categoryId, "payload.categoryId"),
     paidAt: isoDate(payload.paidAt, "payload.paidAt"),
   };
 }
@@ -171,6 +184,20 @@ function paymentMethodPayload(value: unknown): PaymentMethodPushPayload {
     sortOrder: integer(payload.sortOrder, "payload.sortOrder"),
     isActive: booleanValue(payload.isActive, "payload.isActive"),
   } satisfies PaymentMethodPushPayload;
+  if (result.name.trim().length === 0) {
+    throw new PushValidationError("payload.name must not be blank");
+  }
+  return result;
+}
+
+function categoryPayload(value: unknown): CategoryPushPayload {
+  const payload = record(value, "payload");
+  const result = {
+    ...timestampPayload(payload, "payload"),
+    id: stringValue(payload.id, "payload.id"),
+    name: stringValue(payload.name, "payload.name", 80),
+    isActive: booleanValue(payload.isActive, "payload.isActive"),
+  } satisfies CategoryPushPayload;
   if (result.name.trim().length === 0) {
     throw new PushValidationError("payload.name must not be blank");
   }
@@ -229,6 +256,13 @@ function parseOperation(value: unknown): PushOperation {
     case "PAYMENT_METHOD_UPSERT":
       {
         const payload = paymentMethodPayload(operation.payload);
+        assertEntityId(payload);
+        return { id, type, entityId, payload, createdAt };
+      }
+    case "CATEGORY_UPSERT":
+    case "CATEGORY_DELETE":
+      {
+        const payload = categoryPayload(operation.payload);
         assertEntityId(payload);
         return { id, type, entityId, payload, createdAt };
       }

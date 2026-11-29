@@ -3,6 +3,7 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import {
   getSettings,
+  listCategories,
   listGroups,
   listPaymentMethods,
   listPayments,
@@ -15,7 +16,7 @@ import {
   uuid,
 } from "@/lib/db";
 import { formatYen } from "@/lib/format";
-import type { Group, Payment, PaymentMethod, UserSettings } from "@/lib/types";
+import type { Category, Group, Payment, PaymentMethod, UserSettings } from "@/lib/types";
 import { PaymentList } from "@/components/payment-list";
 import { OfflineAwareLink } from "@/components/offline-aware-link";
 import { Toast } from "@/components/toast";
@@ -27,12 +28,14 @@ export default function HomePage() {
   const [methods, setMethods] = useState<PaymentMethod[]>([]);
   const [displayMethods, setDisplayMethods] = useState<PaymentMethod[]>([]);
   const [groups, setGroups] = useState<Group[]>([]);
+  const [categories, setCategories] = useState<Category[]>([]);
   const [settings, setSettings] = useState<UserSettings | null>(null);
   const [recent, setRecent] = useState<Payment[]>([]);
   const [amount, setAmount] = useState("");
   const [title, setTitle] = useState("");
   const [isSecret, setIsSecret] = useState(false);
   const [selectedMethodId, setSelectedMethodId] = useState("");
+  const [selectedCategoryId, setSelectedCategoryId] = useState("");
   const [toast, setToast] = useState<{ message: string; payment?: Payment } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -45,16 +48,19 @@ export default function HomePage() {
   async function refresh() {
     try {
       await seedDefaultData();
-      const [nextMethods, nextDisplayMethods, nextGroups, nextSettings, nextPayments] = await Promise.all([
+      const [nextMethods, nextDisplayMethods, nextGroups, nextCategories, nextSettings, nextPayments] = await Promise.all([
         listPaymentMethods(),
         listPaymentMethods(true),
         listGroups(),
+        listCategories(true),
         getSettings(),
         listPayments(),
       ]);
       setMethods(nextMethods);
       setDisplayMethods(nextDisplayMethods);
       setGroups(nextGroups);
+      setCategories(nextCategories);
+      setSelectedCategoryId((current) => nextCategories.some((category) => category.id === current && category.isActive && !category.deletedAt) ? current : "");
       setSettings(nextSettings ?? null);
       setRecent(nextPayments.filter((payment) => isPaymentVisible(payment)).slice(0, 4));
       if (!selectedMethodId) {
@@ -103,6 +109,7 @@ export default function HomePage() {
       paymentMethodId: selectedMethodId,
       title,
       currentGroupId: settings?.currentGroupId,
+      categoryId: selectedCategoryId || null,
       timestamp,
       isSecret,
     });
@@ -186,6 +193,13 @@ export default function HomePage() {
               ))}
             </div>
           </div>
+          <label className="field entry-category-field" htmlFor="new-payment-category">
+            <span className="field-label">カテゴリ（任意・グループとは別）</span>
+            <select id="new-payment-category" className="select-input" value={selectedCategoryId} onChange={(event) => setSelectedCategoryId(event.target.value)}>
+              <option value="">未分類</option>
+              {categories.filter((category) => category.isActive && !category.deletedAt).map((category) => <option value={category.id} key={category.id}>{category.name}</option>)}
+            </select>
+          </label>
           <label className="secret-option" htmlFor="new-payment-secret">
             <input id="new-payment-secret" type="checkbox" checked={isSecret} onChange={(event) => setIsSecret(event.target.checked)} />
             <span>シークレット支払いとして登録</span>
@@ -203,7 +217,7 @@ export default function HomePage() {
               <h2>最近の支払い</h2>
               <OfflineAwareLink className="text-link" href="/payments">すべて見る →</OfflineAwareLink>
             </div>
-            <PaymentList payments={recent} paymentMethods={displayMethods} groups={groups} />
+            <PaymentList payments={recent} paymentMethods={displayMethods} groups={groups} categories={categories} />
           </section>
           <section className="panel">
             <div className="panel-heading"><h2>整理するなら</h2></div>

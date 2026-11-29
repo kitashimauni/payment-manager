@@ -35,6 +35,8 @@ describe("sync pull cursor", () => {
 
     expect(compareSyncPositions(groupsPosition, methodsPosition)).toBeLessThan(0);
     expect(isAfterCursor(methodsPosition, decodeCursor(encodeCursor(groupsPosition)))).toBe(true);
+    expect(compareSyncPositions(position("groups", "tie", BigInt(1)), position("categories", "tie", BigInt(1)))).toBeLessThan(0);
+    expect(compareSyncPositions(position("categories", "tie", BigInt(1)), position("payments", "tie", BigInt(1)))).toBeLessThan(0);
   });
 
   it("rejects malformed or non-canonical cursors", () => {
@@ -69,19 +71,36 @@ describe("sync pull cursor", () => {
     expect(response.changes[0].type).toBe("PAYMENT_DELETE");
     if (response.changes[0].type !== "PAYMENT_DELETE") throw new Error("expected payment delete");
     expect(response.changes[0].payload).not.toHaveProperty("isSecret");
+    expect(response.changes[0].payload).not.toHaveProperty("categoryId");
     const explicit = parseSyncPullResponse({
-      changes: [{ ...response.changes[0], payload: { ...response.changes[0].payload, isSecret: true } }],
+      changes: [{ ...response.changes[0], payload: { ...response.changes[0].payload, isSecret: true, categoryId: "food" } }],
       nextCursor: null,
       hasMore: false,
     });
     if (explicit.changes[0].type !== "PAYMENT_DELETE") throw new Error("expected payment delete");
     expect(explicit.changes[0].payload.isSecret).toBe(true);
+    expect(explicit.changes[0].payload.categoryId).toBe("food");
     expect(() => parseSyncPullResponse({
       changes: [{ ...response.changes[0], payload: { ...response.changes[0].payload, isSecret: "true" } }],
       nextCursor: null,
       hasMore: false,
     })).toThrow("change.payload.isSecret must be a boolean");
+    expect(() => parseSyncPullResponse({
+      changes: [{ ...response.changes[0], payload: { ...response.changes[0].payload, categoryId: false } }],
+      nextCursor: null,
+      hasMore: false,
+    })).toThrow("change.payload.categoryId");
     expect(() => parseSyncPullResponse({ changes: [], nextCursor: null, hasMore: "false" })).toThrow("hasMore");
+  });
+
+  it("accepts category archive and delete changes with validated ownership-neutral payloads", () => {
+    const timestamp = "2026-09-07T00:00:00.000Z";
+    const payload = { id: "food", name: "食費", isActive: false, createdAt: timestamp, updatedAt: timestamp, deletedAt: null };
+    const result = parseSyncPullResponse({ changes: [{ type: "CATEGORY_UPSERT", entityId: "food", payload }], nextCursor: null, hasMore: false });
+    expect(result.changes).toEqual([{ type: "CATEGORY_UPSERT", entityId: "food", payload }]);
+    const deleted = parseSyncPushResponse({ accepted: [], changes: [{ type: "CATEGORY_DELETE", entityId: "food", payload: { ...payload, deletedAt: timestamp } }] });
+    expect(deleted.changes[0].type).toBe("CATEGORY_DELETE");
+    expect(() => parseSyncPullResponse({ changes: [{ type: "CATEGORY_UPSERT", entityId: "food", payload: { ...payload, isActive: "false" } }], nextCursor: null, hasMore: false })).toThrow("change.payload.isActive must be a boolean");
   });
 
   it("validates authoritative changes in a push response", () => {
