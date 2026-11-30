@@ -28,6 +28,9 @@ export function PaymentList({
   return (
     <div className="payment-list">
       {payments.map((payment) => {
+        // Recurring occurrences have composite IDs containing colons. Keep
+        // the entire ID within one URL path segment for the detail route.
+        const detailHref = `/payments/${encodeURIComponent(payment.id)}`;
         const method = paymentMethods.find((item) => item.id === payment.paymentMethodId);
         const group = groups.find((item) => item.id === payment.groupId);
         const category = categories.find((item) => item.id === payment.categoryId);
@@ -53,13 +56,13 @@ export function PaymentList({
             <label className="payment-select">
               <input type="checkbox" checked={selectedPaymentIds?.has(payment.id) ?? false} onChange={() => onTogglePayment?.(payment.id)} aria-label={`${payment.title || "支払い"}を選択`} />
             </label>
-            <OfflineAwareLink href={`/payments/${payment.id}`} className="payment-row-link">
+            <OfflineAwareLink href={detailHref} className="payment-row-link">
               {rowContent}
             </OfflineAwareLink>
           </div>;
         }
 
-        return <OfflineAwareLink href={`/payments/${payment.id}`} className="payment-row" key={payment.id}>
+        return <OfflineAwareLink href={detailHref} className="payment-row" key={payment.id}>
           {rowContent}
         </OfflineAwareLink>;
       })}

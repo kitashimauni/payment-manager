@@ -164,7 +164,8 @@ test("records variable recurring payments only after amount confirmation and nev
   const paymentRow = page.locator(".payment-row").filter({ hasText: "E2E通信費" });
   await expect(paymentRow).toContainText("￥730");
   await expect(paymentRow).toContainText("E2E定期費");
-  await paymentRow.click();
+  await paymentRow.getByRole("link").click();
+  await expect(page.getByRole("heading", { name: "支払いを編集" })).toBeVisible();
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "削除", exact: true }).click();
 
