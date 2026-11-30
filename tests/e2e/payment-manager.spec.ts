@@ -66,6 +66,82 @@ test("supports payment registration, editing, and logical deletion", async ({ pa
   await expect(page.locator(".payment-row").filter({ hasText: "E2Eランチ編集" })).toHaveCount(0);
 });
 
+test("formats amounts while keeping caret edits and saved values numeric", async ({ page }) => {
+  await openHome(page);
+  const amountInput = page.getByLabel("金額", { exact: true });
+  await expect(amountInput).toHaveAttribute("inputmode", "numeric");
+  await amountInput.fill("1234567");
+  await expect(amountInput).toHaveValue("1,234,567");
+  await expect.poll(() => amountInput.evaluate((input) => getComputedStyle(input).textAlign)).toBe("right");
+
+  await amountInput.evaluate((input) => (input as HTMLInputElement).setSelectionRange(2, 2));
+  await amountInput.press("9");
+  await expect(amountInput).toHaveValue("19,234,567");
+  await expect.poll(() => amountInput.evaluate((input) => (input as HTMLInputElement).selectionStart)).toBe(2);
+  await amountInput.press("Delete");
+  await expect(amountInput).toHaveValue("1,934,567");
+  await amountInput.evaluate((input) => (input as HTMLInputElement).setSelectionRange(2, 2));
+  await amountInput.press("Backspace");
+  await expect(amountInput).toHaveValue("934,567");
+
+  await amountInput.fill("");
+  await expect(amountInput).toHaveValue("");
+  await registerPayment(page, "1000", "E2E金額フォーマット");
+
+  await page.goto("/payments");
+  const paymentRow = page.locator(".payment-row").filter({ hasText: "E2E金額フォーマット" });
+  await expect(paymentRow).toContainText("￥1,000");
+  await paymentRow.click();
+  const editedAmount = page.locator("#edit-amount");
+  await expect(editedAmount).toHaveValue("1,000");
+  await expect(editedAmount).toHaveAttribute("inputmode", "numeric");
+  await expect.poll(() => editedAmount.evaluate((input) => getComputedStyle(input).textAlign)).toBe("right");
+  // Pasting a value with separators must never persist those separators.
+  await editedAmount.fill("12,345,678");
+  await expect(editedAmount).toHaveValue("12,345,678");
+  await page.getByRole("button", { name: "変更を保存", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("変更を保存しました");
+  await page.getByRole("link", { name: "履歴に戻る" }).click();
+  await expect(page.locator(".payment-row").filter({ hasText: "E2E金額フォーマット" })).toContainText("￥12,345,678");
+});
+
+test("keeps the history row padding even and separates secret controls on desktop and mobile", async ({ page }) => {
+  await openHome(page);
+  await registerPayment(page, "1000", "E2E履歴行1");
+  await registerPayment(page, "2500", "E2E履歴行2");
+
+  const category = page.locator(".entry-category-field");
+  const secret = page.locator(".entry-card .secret-option");
+  const homePadding = await page.locator(".side-stack .payment-row").first().evaluate((row) => getComputedStyle(row).paddingTop);
+  expect(homePadding).toBe("0px"); // The history-only fix must not affect other lists.
+
+  for (const width of [390, 768, 1024, 1280, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    const categoryBounds = await category.boundingBox();
+    const secretBounds = await secret.boundingBox();
+    expect(categoryBounds).not.toBeNull();
+    expect(secretBounds).not.toBeNull();
+    expect(secretBounds!.y - (categoryBounds!.y + categoryBounds!.height)).toBeGreaterThanOrEqual(16);
+  }
+
+  await page.goto("/payments");
+  for (const width of [390, 768, 1024, 1280, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    const rows = page.locator(".history-section").first().locator(".payment-row");
+    await expect(rows).toHaveCount(2);
+    const paddings = await rows.evaluateAll((elements) => elements.map((row) => getComputedStyle(row).paddingTop));
+    expect(paddings).toEqual(["14px", "14px"]);
+    expect(await rows.first().evaluate((row) => getComputedStyle(row).borderTopWidth)).toBe("0px");
+  }
+
+  await page.locator(".payment-row").filter({ hasText: "E2E履歴行1" }).click();
+  const formBounds = await page.locator(".detail-card .form-grid").boundingBox();
+  const detailSecretBounds = await page.locator(".detail-card .secret-option").boundingBox();
+  expect(formBounds).not.toBeNull();
+  expect(detailSecretBounds).not.toBeNull();
+  expect(detailSecretBounds!.y - (formBounds!.y + formBounds!.height)).toBeGreaterThanOrEqual(16);
+});
+
 test("keeps categories independent from groups across recording, search, bulk edit and archival", async ({ page }) => {
   // This checks a complete multi-screen workflow and exceeds the default 30s on CI.
   test.setTimeout(120_000);

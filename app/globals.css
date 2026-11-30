@@ -77,11 +77,12 @@ h3 { margin-bottom: 0; }
 .group-select { border: 0; padding: 5px 25px 5px 8px; color: var(--ink); background: transparent; font-weight: 750; text-align: right; }
 .amount-wrap { display: flex; align-items: baseline; gap: 8px; padding: 29px 0 25px; }
 .currency { color: var(--accent); font-size: 26px; font-weight: 700; }
-.amount-input { width: 100%; border: 0; outline: 0; color: var(--ink); background: transparent; font-size: clamp(48px, 9vw, 77px); font-weight: 800; letter-spacing: -.08em; line-height: 1; }
+.amount-input { width: 100%; min-width: 0; border: 0; outline: 0; color: var(--ink); background: transparent; font-size: clamp(48px, 9vw, 77px); font-weight: 800; letter-spacing: -.08em; line-height: 1; text-align: right; font-variant-numeric: tabular-nums; }
 .amount-input::placeholder { color: #d8d2c7; }
 .field { display: grid; gap: 8px; }
 .field-label { color: var(--muted); font-size: 12px; font-weight: 700; }
 .text-input, .select-input { width: 100%; border: 1px solid var(--line); border-radius: 12px; padding: 12px 13px; color: var(--ink); outline: none; background: #fff; }
+.amount-text-input { text-align: right; font-variant-numeric: tabular-nums; }
 .text-input:focus, .select-input:focus, .amount-input:focus { box-shadow: 0 0 0 3px rgba(228, 87, 69, .13); }
 .title-field { padding-bottom: 24px; }
 .method-block { padding-top: 3px; }
@@ -100,6 +101,7 @@ h3 { margin-bottom: 0; }
 .small-button.ghost { background: transparent; color: var(--teal); }
 .helper-text { color: var(--muted); font-size: 12px; }
 .secret-option { display: inline-flex; align-items: center; gap: 9px; cursor: pointer; font-size: 13px; font-weight: 750; }
+.entry-card .secret-option, .detail-card .secret-option { margin-top: 22px; }
 .secret-option input { width: 17px; height: 17px; flex: 0 0 auto; accent-color: var(--accent); }
 .secret-help { margin: 8px 0 0; line-height: 1.6; }
 .secret-history-toggle { margin-top: 18px; }
@@ -136,6 +138,7 @@ h3 { margin-bottom: 0; }
 .date-heading { padding: 8px 0 10px; color: var(--muted); font-size: 12px; letter-spacing: .05em; }
 .history-section { margin-bottom: 24px; }
 .history-section .payment-list { padding: 0 17px; border: 1px solid var(--line); border-radius: 18px; background: var(--paper); }
+.history-section .payment-row:first-child { padding-top: 14px; }
 .search-panel { margin-bottom: 22px; }
 .search-panel-heading { align-items: flex-start; }
 .search-panel-heading h2 { margin-bottom: 2px; }
