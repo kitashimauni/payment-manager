@@ -223,6 +223,24 @@ docker compose --env-file .env.docker up -d --no-build --wait app scheduler
 
 デプロイ前の `APP_IMAGE_TAG` を記録し、旧アプリイメージを削除しない。更新対象コミットは必要なレビュー・CIが通っていることを確認する。
 
+### 推奨：ワンコマンド更新
+
+既存のLXCに `.env.docker` と稼働中のPostgreSQLがある場合、**`main` ブランチの変更をコミット済みで、Git作業ツリーがクリーンであること**を確認し、次を実行する。
+
+```bash
+cd ~/payment-manager
+./deploy.sh --dry-run
+./deploy.sh
+```
+
+`deploy.sh` は `git pull --ff-only`、現コミットSHAによるDockerイメージタグ、Composeの設定検証、`app` / `migrate` / `scheduler` のビルド、DB起動待ち、`scripts/backup-postgres.sh` による**検証済みバックアップ**、`app` / `scheduler` の停止、マイグレーション、`--wait` 付き再起動の順に実行する。成功した場合だけ `.env.docker` の `APP_IMAGE_TAG` を自動更新するため、毎回手入力する必要はない。`--no-pull` を指定すると既に取得済みのローカル `main` コミットをデプロイできる。
+
+ビルド・バックアップ・DB起動確認の段階で失敗した場合、旧アプリはそのまま動作する。**サービス停止後に失敗した場合は、旧アプリを自動起動しない**。マイグレーションがどこまで適用されたかを確認し、バックアップとアプリ/DBスキーマの互換性を判断してから復旧すること。`APP_IMAGE_TAG` は成功まで元の値を維持するが、失敗したデプロイが既に新コンテナを起動した可能性もあるため、実際のコンテナ状態も確認する。
+
+`--dry-run` は現在のコミットと実行計画を表示し、Git pull・Docker操作・ファイル変更・バックアップを行わない。**初回セットアップ、DBの初期化、trusted-proxy単一ユーザーのbootstrapは自動化の対象外**であり、既存環境を更新するためのスクリプトである。
+
+### 手動更新（問題切り分け用）
+
 1. `git pull --ff-only` で更新対象コードを取得し、`.env.docker` の `APP_IMAGE_TAG` をそのコミットの短縮SHAなどに変更する（旧タグを控える）。
 2. `docker compose --env-file .env.docker build app migrate scheduler` で新しいタグのイメージを用意する。この時点では旧アプリ・schedulerを切り替えない。
 3. `bash scripts/backup-postgres.sh .env.docker` でDBをバックアップし、ファイルの存在・検査結果・外部への退避を確認する。
