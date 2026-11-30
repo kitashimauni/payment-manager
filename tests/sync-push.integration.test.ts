@@ -358,8 +358,13 @@ integrationDescribe("authenticated sync push", () => {
 
       expect(await deviceA.trySync(userId)).toBe("synced");
       expect(await deviceB.trySync(userId)).toBe("synced");
-      expect(await deviceA.getPayment(initialPayment.id)).toEqual(newerUpdate);
-      expect(await deviceB.getPayment(initialPayment.id)).toEqual(newerUpdate);
+      const synchronizedUpdate: Payment = {
+        ...newerUpdate,
+        recurringPaymentId: null,
+        recurringOccurrenceDate: null,
+      };
+      expect(await deviceA.getPayment(initialPayment.id)).toEqual(synchronizedUpdate);
+      expect(await deviceB.getPayment(initialPayment.id)).toEqual(synchronizedUpdate);
       expect(await deviceB.listOutbox()).toEqual([]);
 
       await deviceA.removePayment(initialPayment.id);
