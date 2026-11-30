@@ -36,6 +36,7 @@ make_fixture() {
     '  "compose --env-file .env.docker build app migrate scheduler") stage=build ;;' \
     '  "compose --env-file .env.docker run --rm migrate") stage=migrate ;;' \
     '  "compose --env-file .env.docker up -d --no-build --wait app scheduler") stage=start ;;' \
+    '  "compose --env-file .env.docker run --rm scheduler node scripts/run-recurring-scheduler.mjs --once") stage=scheduler ;;' \
     '  "compose --env-file .env.docker ps") grep -qx "APP_IMAGE_TAG=oldcommit" .env.docker || exit 43; stage=other ;;' \
     '  *) stage=other ;;' \
     'esac' \
@@ -65,9 +66,11 @@ grep -qx 'APP_IMAGE_TAG=123abcd' "$success_root/.env.docker" || fail 'tag was no
 grep -qx 'pull' "$success_root/log" || fail 'default deployment did not fetch main'
 grep -Fq 'docker compose --env-file .env.docker build app migrate scheduler [tag=123abcd]' "$success_root/log" || fail 'build did not use new tag'
 grep -Fq 'docker compose --env-file .env.docker up -d --no-build --wait app scheduler [tag=123abcd]' "$success_root/log" || fail 'app and scheduler were not started'
+grep -Fq 'docker compose --env-file .env.docker run --rm scheduler node scripts/run-recurring-scheduler.mjs --once [tag=123abcd]' "$success_root/log" || fail 'scheduler tick was not verified'
 [[ "$(grep -n '^backup$' "$success_root/log" | cut -d: -f1)" -lt "$(grep -n 'docker compose --env-file .env.docker stop app scheduler' "$success_root/log" | cut -d: -f1)" ]] || fail 'backup did not precede downtime'
+[[ "$(grep -n 'docker compose --env-file .env.docker up -d --no-build --wait app scheduler' "$success_root/log" | cut -d: -f1)" -lt "$(grep -n 'docker compose --env-file .env.docker run --rm scheduler node scripts/run-recurring-scheduler.mjs --once' "$success_root/log" | cut -d: -f1)" ]] || fail 'scheduler verification did not follow startup'
 
-for stage in build backup migrate start; do
+for stage in build backup migrate start scheduler; do
   root="$(make_fixture "fail-$stage")"
   if DEPLOY_FAIL_STAGE="$stage" run_deploy "$root" --no-pull; then
     fail "$stage failure was ignored"
@@ -82,6 +85,10 @@ for stage in build backup migrate start; do
       ;;
     migrate)
       ! grep -q 'docker compose --env-file .env.docker up -d --no-build --wait app scheduler' "$root/log" || fail 'app started after migration failure'
+      ;;
+    scheduler)
+      ! grep -q 'docker compose --env-file .env.docker ps' "$root/log" || fail 'final status ran after scheduler failure'
+      ! grep -q 'Deployment complete:' "$root/output" || fail 'deployment reported success after scheduler failure'
       ;;
   esac
 done

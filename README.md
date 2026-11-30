@@ -31,7 +31,7 @@ docker compose --env-file .env.docker up -d --no-build --wait app scheduler
 
 ポートは初期状態では `127.0.0.1:3000` にのみ公開され、DBのポートはホストに公開しません。既存リバースプロキシからのHTTPS公開とGoogle OAuthは別途設定が必要です。**実運用に入る前に** [LXCデプロイ・更新・バックアップ/復元手順](docs/deployment-lxc.md) を確認してください。通常の更新で `docker compose down -v` は実行しません。
 
-既存LXCの更新は、初回の `.env.docker` 設定が済んでいれば `./deploy.sh` で自動化できます。最新の `main` を取得し、コミットSHAでDockerイメージをタグ付け、DBの検証済みバックアップ・マイグレーション・`app` と `scheduler` の起動確認を実行します。実行前の確認には `./deploy.sh --dry-run` を使用してください。詳細・失敗時の扱いは[更新手順](docs/deployment-lxc.md#5-更新とロールバック)にあります。
+既存LXCの更新は、初回の `.env.docker` 設定が済んでいれば `./deploy.sh` で自動化できます。最新の `main` を取得し、コミットSHAでDockerイメージをタグ付け、DBの検証済みバックアップ・マイグレーション・`app` と `scheduler` の起動確認、およびschedulerの単発実行によるDB処理の成功確認を行います。実行前の確認には `./deploy.sh --dry-run` を使用してください。詳細・失敗時の扱いは[更新手順](docs/deployment-lxc.md#5-更新とロールバック)にあります。
 
 ## Tailscale限定・ログインなしの同期（Issue #38）
 

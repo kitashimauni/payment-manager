@@ -57,7 +57,7 @@ if "$dry_run"; then
   printf 'Current commit: %s; configured image tag: %s\n' "$(git rev-parse --short HEAD)" "$previous_tag"
   printf 'Plan: pull main (unless --no-pull), build app/migrate/scheduler, wait for db,\n'
   printf '      verify a PostgreSQL backup, stop app/scheduler, migrate, restart with --wait,\n'
-  printf '      and save the commit tag only after successful startup.\n'
+  printf '      run one scheduler tick, and save the commit tag only after successful checks.\n'
   exit 0
 fi
 
@@ -95,6 +95,13 @@ docker compose --env-file .env.docker run --rm migrate
 
 phase="starting application services"
 docker compose --env-file .env.docker up -d --no-build --wait app scheduler
+
+# The long-running scheduler logs DB failures and retries without exiting.
+# A successful `up --wait` alone therefore does not prove that its job works.
+# This one-shot tick exits nonzero on processing failure and is safe to retry:
+# per-user DB locks and occurrence uniqueness prevent duplicate payments.
+phase="scheduler one-shot verification"
+docker compose --env-file .env.docker run --rm scheduler node scripts/run-recurring-scheduler.mjs --once
 
 phase="final status"
 docker compose --env-file .env.docker ps
