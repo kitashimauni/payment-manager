@@ -32,6 +32,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
+      - name: Test LXC deployment automation without Docker mutations
+        run: bash tests/deploy-lxc.test.sh
+
       - name: Set up mise
         uses: jdx/mise-action@v2
 
