@@ -915,6 +915,86 @@ integrationDescribe("authenticated sync push", () => {
     expect(tombstone.recurringOccurrenceDate).toBe(occurrenceDate);
   });
 
+  it("keeps an offline recurring tombstone when the scheduler created a newer payment", async () => {
+    const ruleId = "offline-delete-subscription";
+    const occurrenceDate = "2026-09-08";
+    const occurrenceId = `recurring:${ruleId}:${occurrenceDate}`;
+    const methodId = "default-method-0";
+    const offlineCreatedAt = "2026-09-08T00:00:00.000Z";
+    const offlineDeletedAt = "2026-09-08T00:05:00.000Z";
+    const schedulerCreatedAt = "2026-09-08T12:00:00.000Z";
+    const rule = {
+      id: ruleId, name: "通信料金", amount: 1800, amountType: "fixed",
+      paymentMethodId: methodId, groupId: null, categoryId: null,
+      startDate: occurrenceDate, endDate: null, frequency: "monthly", isActive: true,
+      createdAt: offlineCreatedAt, updatedAt: offlineCreatedAt, deletedAt: null,
+    };
+    const operation = (id: string, type: string, payload: unknown) => ({
+      id, type, entityId: type.startsWith("RECURRING") ? ruleId : occurrenceId,
+      createdAt: offlineCreatedAt, payload,
+    });
+    expect((await post(request([operation("offline-rule", "RECURRING_UPSERT", rule)]))).status).toBe(200);
+
+    // Device A recorded and deleted the occurrence while offline. Device B
+    // has not synced yet; meanwhile the scheduler generated the same ID.
+    // Server creation is deliberately newer than the pending local delete.
+    const offlinePayment = {
+      ...paymentPayload(occurrenceId, methodId),
+      amount: 1200, paidAt: offlineCreatedAt, createdAt: offlineCreatedAt,
+      updatedAt: offlineCreatedAt, recurringPaymentId: ruleId, recurringOccurrenceDate: occurrenceDate,
+    };
+    const offlineUpsert = operation("offline-payment-upsert", "PAYMENT_UPSERT", offlinePayment);
+    const offlineDelete = operation("offline-payment-delete", "PAYMENT_DELETE", {
+      ...offlinePayment, updatedAt: offlineDeletedAt, deletedAt: offlineDeletedAt,
+    });
+    await database.insert(tables.payments).values({
+      id: occurrenceId, userId, amount: 1800, paymentMethodId: methodId,
+      title: "サーバーが生成した支払い", isSecret: false,
+      groupId: null, categoryId: null, recurringPaymentId: ruleId,
+      recurringOccurrenceDate: occurrenceDate,
+      paidAt: new Date("2026-09-07T15:00:00.000Z"),
+      createdAt: new Date(schedulerCreatedAt), updatedAt: new Date(schedulerCreatedAt),
+      deletedAt: null,
+    });
+
+    const synced = await post(request([offlineUpsert, offlineDelete]));
+    expect(synced.status).toBe(200);
+    const syncBody = (await synced.json()) as {
+      accepted: string[];
+      changes: Array<{ type: string; entityId: string; payload: Record<string, unknown> }>;
+    };
+    expect(syncBody.accepted).toEqual([offlineUpsert.id, offlineDelete.id]);
+    // A conflicting UPSERT earlier in this batch must not return the active
+    // scheduler row after the DELETE has successfully won.
+    expect(syncBody.changes).toEqual([{
+      type: "PAYMENT_DELETE", entityId: occurrenceId,
+      payload: expect.objectContaining({ deletedAt: offlineDeletedAt, recurringPaymentId: ruleId }),
+    }]);
+
+    const [tombstone] = await database.select().from(tables.payments)
+      .where(and(eq(tables.payments.userId, userId), eq(tables.payments.id, occurrenceId)));
+    expect(tombstone).toMatchObject({
+      amount: 1800, title: "サーバーが生成した支払い",
+      recurringPaymentId: ruleId, recurringOccurrenceDate: occurrenceDate,
+    });
+    expect(tombstone.deletedAt?.toISOString()).toBe(offlineDeletedAt);
+    expect(tombstone.updatedAt.getTime()).toBeGreaterThanOrEqual(Date.parse(schedulerCreatedAt));
+
+    // A second device must Pull the permanent deletion, not the scheduler's
+    // temporarily active row. Retried stale creates must not revive it.
+    const pulled = await pull(pullRequest());
+    const pullBody = (await pulled.json()) as { changes: Array<{ type: string; entityId: string; payload: { deletedAt: string | null } }> };
+    expect(pullBody.changes.find((change) => change.entityId === occurrenceId)).toMatchObject({
+      type: "PAYMENT_DELETE", payload: { deletedAt: offlineDeletedAt },
+    });
+    const retry = await post(request([offlineUpsert, offlineDelete]));
+    expect(retry.status).toBe(200);
+    const [afterRetry] = await database.select().from(tables.payments)
+      .where(and(eq(tables.payments.userId, userId), eq(tables.payments.id, occurrenceId)));
+    expect(afterRetry.deletedAt?.toISOString()).toBe(offlineDeletedAt);
+    expect(afterRetry.syncVersion).toBe(tombstone.syncVersion);
+  });
+
   it("rejects another user's recurring rule and its linked payments", async () => {
     await database.insert(tables.users).values({ id: foreignUserId, email: `${foreignUserId}@example.test` });
     await database.insert(tables.paymentMethods).values({

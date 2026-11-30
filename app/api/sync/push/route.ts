@@ -445,6 +445,35 @@ export async function POST(request: Request) {
           staleChanges.push(paymentChange(existing));
           return;
         }
+        if (existing?.recurringPaymentId && payload.deletedAt !== null) {
+          // Deleting a scheduled occurrence is final even when its offline
+          // timestamp predates a Payment created by the server scheduler.
+          // Preserve the server's recorded details and occurrence identity;
+          // only advance the tombstone and its sync version. Keep updatedAt
+          // monotonic so legacy LWW clients also observe the deletion.
+          const tombstone = existing.deletedAt ? existing : (await transaction
+            .update(payments)
+            .set({
+              deletedAt: date(payload.deletedAt),
+              updatedAt: sql`GREATEST(${payments.updatedAt}, ${date(payload.updatedAt)}, now())`,
+              syncVersion: nextSyncVersion(),
+            })
+            .where(and(eq(payments.userId, userId), eq(payments.id, payload.id)))
+            .returning())[0];
+          if (!tombstone) throw new Error("recurring payment tombstone row disappeared");
+
+          // The same batch may contain an older offline UPSERT before its
+          // DELETE. Never report the scheduler's previously active snapshot
+          // as a conflict after the delete has won.
+          for (let index = staleChanges.length - 1; index >= 0; index -= 1) {
+            const change = staleChanges[index];
+            if ((change.type === "PAYMENT_UPSERT" || change.type === "PAYMENT_DELETE") && change.entityId === payload.id) {
+              staleChanges.splice(index, 1);
+            }
+          }
+          staleChanges.push(paymentChange(tombstone));
+          return;
+        }
 
         const saved = await transaction
           .insert(payments)
