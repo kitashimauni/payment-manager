@@ -455,7 +455,9 @@ export async function POST(request: Request) {
             .update(payments)
             .set({
               deletedAt: date(payload.deletedAt),
-              updatedAt: sql`GREATEST(${payments.updatedAt}, ${date(payload.updatedAt)}, now())`,
+              // This transaction holds the same per-user advisory lock as
+              // the scheduler, so the row read above cannot change here.
+              updatedAt: new Date(Math.max(existing.updatedAt.getTime(), Date.parse(payload.updatedAt), Date.now())),
               syncVersion: nextSyncVersion(),
             })
             .where(and(eq(payments.userId, userId), eq(payments.id, payload.id)))
