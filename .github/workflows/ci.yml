@@ -77,8 +77,8 @@ jobs:
           cp .env.docker.example .env.docker
           docker compose --env-file .env.docker config -q
 
-      - name: Build the pinned application and migration images
-        run: docker compose --env-file .env.docker build app migrate
+      - name: Build the pinned application, migration and scheduler images
+        run: docker compose --env-file .env.docker build app migrate scheduler
 
       - name: Start database and apply migrations
         run: |
@@ -88,7 +88,7 @@ jobs:
       - name: Start standalone app and check HTTP and PWA assets
         run: |
           set -euo pipefail
-          docker compose --env-file .env.docker up -d --no-build --wait app
+          docker compose --env-file .env.docker up -d --no-build --wait app scheduler
           curl --fail --silent --show-error http://127.0.0.1:3000/ -o /tmp/payment-manager.html
           curl --fail --silent --show-error http://127.0.0.1:3000/manifest.webmanifest -o /dev/null
           curl --fail --silent --show-error http://127.0.0.1:3000/sw.js -o /dev/null
@@ -96,6 +96,12 @@ jobs:
           asset_path="$(grep -oE '/_next/static/[^" ]+\.js' /tmp/payment-manager.html | sed -n '1p')"
           test -n "$asset_path"
           curl --fail --silent --show-error "http://127.0.0.1:3000$asset_path" -o /dev/null
+
+      - name: Smoke-test independent recurring scheduler
+        run: |
+          set -euo pipefail
+          disabled="$(docker compose --env-file .env.docker run --rm scheduler node scripts/run-recurring-scheduler.mjs --once)"
+          echo "$disabled" | grep -q 'recurring-scheduler-disabled'
 
       - name: Verify DB volume survives recreation and archive can be restored
         run: |
@@ -117,7 +123,7 @@ jobs:
           restored="$(docker compose --env-file .env.docker exec -T db \
             sh -c 'psql -At -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d ci_restore_check -c "SELECT value FROM ci_persistence"' | tr -d '\r')"
           test "$restored" = preserved
-          docker compose --env-file .env.docker up -d --no-build --wait app
+          docker compose --env-file .env.docker up -d --no-build --wait app scheduler
           curl --fail --silent --show-error http://127.0.0.1:3000/ -o /dev/null
 
       - name: Smoke-test explicit trusted proxy mode without OAuth
@@ -129,7 +135,9 @@ jobs:
           sed -i "s/^TRUSTED_PROXY_TOKEN=.*/TRUSTED_PROXY_TOKEN=$token/" .env.docker
           sed -i 's|^TRUSTED_PROXY_ORIGIN=.*|TRUSTED_PROXY_ORIGIN=https://payments.example.com|' .env.docker
           docker compose --env-file .env.docker run --rm migrate node scripts/bootstrap-single-user.mjs
-          docker compose --env-file .env.docker up -d --force-recreate --no-build --wait app
+          docker compose --env-file .env.docker up -d --force-recreate --no-build --wait app scheduler
+          active="$(docker compose --env-file .env.docker run --rm scheduler node scripts/run-recurring-scheduler.mjs --once)"
+          echo "$active" | grep -q 'recurring-scheduler-tick'
           unauthenticated_status="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3000/api/sync/identity)"
           test "$unauthenticated_status" = 403
           trusted_response="$(curl --fail --silent --show-error -H "X-Payment-Manager-Proxy-Token: $token" -H 'Sec-Fetch-Site: same-origin' http://127.0.0.1:3000/api/sync/identity)"
@@ -141,7 +149,9 @@ jobs:
 
       - name: Show container state on failure
         if: failure()
-        run: docker compose --env-file .env.docker ps -a
+        run: |
+          docker compose --env-file .env.docker ps -a
+          docker compose --env-file .env.docker logs --tail=100 scheduler
 
       - name: Stop containers (retain the data volume)
         if: always()

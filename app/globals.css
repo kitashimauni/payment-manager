@@ -268,6 +268,46 @@ h3 { margin-bottom: 0; }
 .sync-note { padding: 16px; border-radius: 15px; color: var(--muted); background: var(--soft); font-size: 12px; }
 .sync-note strong { color: var(--ink); }
 
+/* Recurring payment rules and due occurrences remain separate from quick capture. */
+.recurring-connection-note { margin: 0 0 19px; padding: 15px 17px; border: 1px solid #efc5a1; border-radius: 15px; background: #fff4e5; font-size: 13px; }
+.recurring-connection-note p { margin: 5px 0 0; color: #775d43; font-size: 12px; }
+.recurring-connection-ready { border-color: #cce1db; background: #f3fffb; color: #37645d; }
+.recurring-section { margin-top: 18px; }
+.recurring-form { display: grid; gap: 15px; }
+.recurring-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; }
+.recurring-mode-help { margin: -5px 0 0; line-height: 1.6; }
+.recurring-save { margin: 4px 0 0; }
+.recurring-rule-list { display: grid; gap: 13px; }
+.recurring-rule { padding: 17px; border: 1px solid var(--line); border-radius: 16px; background: #fff; }
+.recurring-rule-archived { opacity: .78; }
+.recurring-rule-main { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 10px 14px; }
+.recurring-rule-titles { display: flex; align-items: baseline; gap: 7px; flex-wrap: wrap; }
+.recurring-rule-titles h3 { margin-right: 5px; overflow-wrap: anywhere; font-size: 17px; }
+.recurring-rule-price { font-size: 16px; white-space: nowrap; }
+.recurring-variable-tag { color: #81511d; background: #f9e8d1; }
+.recurring-stopped-tag { color: #695c5c; background: #ebe6e6; }
+.recurring-rule-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px 16px; margin: 15px 0; padding-block: 12px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.recurring-rule-details > div { min-width: 0; }
+.recurring-rule-details dt { color: var(--muted); font-size: 11px; }
+.recurring-rule-details dd { margin: 2px 0 0; overflow-wrap: anywhere; font-size: 12px; font-weight: 700; }
+.recurring-rule-actions { display: flex; gap: 7px; }
+.recurring-occurrence-list { display: grid; }
+.recurring-occurrence { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 0; border-top: 1px solid var(--line); }
+.recurring-occurrence:first-child { border-top: none; padding-top: 0; }
+.recurring-occurrence > div:first-child { display: grid; min-width: 0; gap: 3px; }
+.recurring-occurrence strong { overflow-wrap: anywhere; font-size: 13px; }
+.recurring-occurrence .helper-text { display: block; }
+.recurring-record-form { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+.recurring-record-form .text-input { width: 150px; padding: 10px; }
+.recurring-record-form .secondary-button { white-space: nowrap; }
+.recurring-recorded { margin-top: 17px; padding-top: 17px; border-top: 1px solid var(--line); }
+.recurring-recorded h3 { margin-bottom: 10px; font-size: 13px; }
+.recurring-recorded-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 12px; }
+.recurring-recorded-row span { color: var(--muted); }
+.recurring-recorded-row strong { font-weight: 750; }
+.recurring-more { margin: 8px 0 0; }
+.recurring-footer { margin: 18px 0 0; line-height: 1.6; }
+
 .bottom-nav { position: fixed; z-index: 10; right: 0; bottom: 0; left: 0; display: flex; justify-content: center; gap: 4px; padding: 8px 12px max(8px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: rgba(255, 253, 248, .94); backdrop-filter: blur(15px); }
 .nav-item { display: flex; min-width: 88px; flex-direction: column; align-items: center; gap: 2px; border-radius: 12px; padding: 5px 13px; color: var(--muted); font-size: 10px; font-weight: 700; }
 .nav-item.active { color: var(--accent-dark); background: #fff2ed; }
@@ -322,4 +362,15 @@ h3 { margin-bottom: 0; }
 @media (max-width: 480px) {
   .topbar-inner { flex-wrap: wrap; gap: 8px; padding-block: 9px; }
   .topbar-actions { flex: 1 1 100%; justify-content: space-between; }
+}
+
+@media (max-width: 640px) {
+  .recurring-form-grid, .recurring-rule-details { grid-template-columns: 1fr; }
+  .recurring-occurrence { align-items: stretch; flex-direction: column; }
+  .recurring-record-form { width: 100%; }
+  .recurring-record-form .text-input { min-width: 0; flex: 1 1 auto; }
+  .recurring-record-form .secondary-button { flex: 0 0 auto; }
+  .recurring-recorded-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .recurring-recorded-row span { grid-column: 1; grid-row: 2; }
+  .recurring-recorded-row strong { grid-column: 2; grid-row: 1 / 3; }
 }

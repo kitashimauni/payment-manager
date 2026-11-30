@@ -132,6 +132,52 @@ test("keeps categories independent from groups across recording, search, bulk ed
   await expect(page.locator("#new-payment-category")).toContainText("E2Eランチ");
 });
 
+test("records variable recurring payments only after amount confirmation and never recreates deleted occurrences", async ({ page }) => {
+  test.setTimeout(90_000);
+  const today = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  await page.goto("/settings/categories");
+  await page.getByLabel("新しいカテゴリ名").fill("E2E定期費");
+  await page.getByRole("button", { name: "＋ 追加", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("追加しました");
+
+  await page.goto("/settings");
+  await page.getByRole("link", { name: "定期支払い" }).click();
+  await expect(page.getByRole("heading", { name: "定期支払い", exact: true })).toBeVisible();
+  await page.locator("#recurring-name").fill("E2E通信費");
+  await page.locator("#recurring-amount-type").selectOption("variable");
+  await page.locator("#recurring-amount").fill("1000");
+  await page.locator("#recurring-payment-method").selectOption({ label: "Visa" });
+  await page.locator("#recurring-frequency").selectOption("monthly");
+  await page.locator("#recurring-category").selectOption({ label: "E2E定期費" });
+  await page.locator("#recurring-start-date").fill(today);
+  await page.getByRole("button", { name: "ルールを追加", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("ルールを追加しました");
+  await expect(page.locator(".recurring-rule").filter({ hasText: "E2E通信費" })).toContainText("変動額・確認して記録");
+  await expect(page.locator(".recurring-occurrence").filter({ hasText: "E2E通信費" })).toHaveCount(1);
+  await expect(page.locator(".recurring-recorded")).toHaveCount(0);
+
+  await page.getByRole("textbox", { name: `E2E通信費 ${today} の実額` }).fill("730");
+  await page.getByRole("button", { name: "金額を確認して記録" }).click();
+  await expect(page.getByRole("status")).toContainText("730");
+  await expect(page.locator(".recurring-occurrence").filter({ hasText: "E2E通信費" })).toHaveCount(0);
+  await page.getByRole("link", { name: "履歴", exact: true }).click();
+  const paymentRow = page.locator(".payment-row").filter({ hasText: "E2E通信費" });
+  await expect(paymentRow).toContainText("￥730");
+  await expect(paymentRow).toContainText("E2E定期費");
+  await paymentRow.click();
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "削除", exact: true }).click();
+
+  await page.goto("/recurring");
+  await expect(page.locator(".recurring-occurrence").filter({ hasText: "E2E通信費" })).toHaveCount(0);
+  const rule = page.locator(".recurring-rule").filter({ hasText: "E2E通信費" });
+  await rule.getByRole("button", { name: "停止する" }).click();
+  await expect(page.getByRole("status")).toContainText("停止しました");
+  await rule.getByRole("button", { name: "再開する" }).click();
+  await expect(page.getByRole("status")).toContainText("再開しました");
+  await expect(page.locator(".recurring-occurrence").filter({ hasText: "E2E通信費" })).toHaveCount(0);
+});
+
 test("hides secret payments from recent history, search and group lists while retaining totals", async ({ page }) => {
   await page.goto("/groups");
   await page.getByLabel("グループ名").fill("E2Eシークレットグループ");

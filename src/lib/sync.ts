@@ -1,4 +1,5 @@
 import type { SyncChange, SyncPullResponse, SyncPushResponse } from "./types";
+import { isCivilDate } from "./recurring";
 
 export class SyncResponseValidationError extends Error {
   constructor(message: string) {
@@ -55,6 +56,12 @@ function booleanValue(value: unknown, field: string): boolean {
   return value;
 }
 
+function dateOnly(value: unknown, field: string) {
+  const parsed = stringValue(value, field, 10);
+  if (!isCivilDate(parsed)) throw new SyncResponseValidationError(`${field} must be a valid YYYY-MM-DD date`);
+  return parsed;
+}
+
 function timestamps(payload: Record<string, unknown>, field: string) {
   return {
     createdAt: isoDate(payload.createdAt, `${field}.createdAt`),
@@ -66,6 +73,11 @@ function timestamps(payload: Record<string, unknown>, field: string) {
 function paymentChange(type: "PAYMENT_UPSERT" | "PAYMENT_DELETE", entityId: string, value: unknown): SyncChange {
   const payload = record(value, "change.payload");
   if (payload.id !== entityId) throw new SyncResponseValidationError("change.entityId must match payload.id");
+  const ruleId = payload.recurringPaymentId === undefined ? undefined : nullableString(payload.recurringPaymentId, "change.payload.recurringPaymentId");
+  const occurrenceDate = payload.recurringOccurrenceDate === undefined ? undefined : payload.recurringOccurrenceDate === null ? null : dateOnly(payload.recurringOccurrenceDate, "change.payload.recurringOccurrenceDate");
+  if ((ruleId ?? null) === null !== ((occurrenceDate ?? null) === null)) {
+    throw new SyncResponseValidationError("change.payload recurring identity fields must be both set or both null");
+  }
   return {
     type,
     entityId,
@@ -82,9 +94,35 @@ function paymentChange(type: "PAYMENT_UPSERT" | "PAYMENT_DELETE", entityId: stri
       // Preserve omission from servers predating category support; remote apply
       // needs to distinguish it from an explicit unassignment (null).
       ...(payload.categoryId === undefined ? {} : { categoryId: nullableString(payload.categoryId, "change.payload.categoryId") }),
+      ...(ruleId === undefined ? {} : { recurringPaymentId: ruleId }),
+      ...(occurrenceDate === undefined ? {} : { recurringOccurrenceDate: occurrenceDate }),
       paidAt: isoDate(payload.paidAt, "change.payload.paidAt"),
     },
   };
+}
+
+function recurringChange(type: "RECURRING_UPSERT" | "RECURRING_DELETE", entityId: string, value: unknown): SyncChange {
+  const payload = record(value, "change.payload");
+  if (payload.id !== entityId) throw new SyncResponseValidationError("change.entityId must match payload.id");
+  const amountType = payload.amountType;
+  if (amountType !== "fixed" && amountType !== "variable") throw new SyncResponseValidationError("change.payload.amountType is invalid");
+  const frequency = payload.frequency;
+  if (frequency !== "weekly" && frequency !== "monthly" && frequency !== "yearly") throw new SyncResponseValidationError("change.payload.frequency is invalid");
+  const amount = payload.amount === null ? null : positiveInteger(payload.amount, "change.payload.amount");
+  if (amountType === "fixed" && amount === null) throw new SyncResponseValidationError("fixed recurring amount is required");
+  const name = stringValue(payload.name, "change.payload.name", 80);
+  if (!name.trim()) throw new SyncResponseValidationError("change.payload.name must not be blank");
+  const startDate = dateOnly(payload.startDate, "change.payload.startDate");
+  const endDate = payload.endDate === null ? null : dateOnly(payload.endDate, "change.payload.endDate");
+  if (endDate && endDate < startDate) throw new SyncResponseValidationError("change.payload.endDate cannot precede startDate");
+  return { type, entityId, payload: {
+    ...timestamps(payload, "change.payload"),
+    id: stringValue(payload.id, "change.payload.id"), name, amount, amountType,
+    paymentMethodId: stringValue(payload.paymentMethodId, "change.payload.paymentMethodId"),
+    groupId: nullableString(payload.groupId, "change.payload.groupId"),
+    categoryId: nullableString(payload.categoryId, "change.payload.categoryId"),
+    startDate, endDate, frequency, isActive: booleanValue(payload.isActive, "change.payload.isActive"),
+  } };
 }
 
 function groupChange(type: "GROUP_UPSERT" | "GROUP_DELETE", entityId: string, value: unknown): SyncChange {
@@ -172,6 +210,9 @@ function parseChange(value: unknown): SyncChange {
     case "CATEGORY_UPSERT":
     case "CATEGORY_DELETE":
       return categoryChange(type, entityId, change.payload);
+    case "RECURRING_UPSERT":
+    case "RECURRING_DELETE":
+      return recurringChange(type, entityId, change.payload);
     case "PAYMENT_UPSERT":
     case "PAYMENT_DELETE":
       return paymentChange(type, entityId, change.payload);

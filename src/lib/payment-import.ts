@@ -1,6 +1,6 @@
 import type { PaymentExportData, PaymentExportRecord } from "./payment-export";
 import { defaultPaymentMethodName } from "./default-payment-methods";
-import type { Category, Group, Payment, PaymentMethod, UserSettings } from "./types";
+import type { Category, Group, Payment, PaymentMethod, RecurringPayment, UserSettings } from "./types";
 
 type ImportRecord = Record<string, unknown>;
 
@@ -62,6 +62,19 @@ function nullableTimestamp(record: ImportRecord, key: string, label: string) {
   return value;
 }
 
+function calendarDate(record: ImportRecord, key: string, label: string) {
+  const value = requiredString(record, key, label, 10);
+  const timestamp = Date.parse(`${value}T00:00:00.000Z`);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(timestamp) || new Date(timestamp).toISOString().slice(0, 10) !== value) {
+    throw new Error(`${label}が正しくありません。`);
+  }
+  return value;
+}
+
+function nullableCalendarDate(record: ImportRecord, key: string, label: string) {
+  return record[key] === null ? null : calendarDate(record, key, label);
+}
+
 function arrayValue(record: ImportRecord, key: string, label: string) {
   const value = record[key];
   if (!Array.isArray(value)) throw new Error(`${label}が正しくありません。`);
@@ -77,8 +90,13 @@ function uniqueIds(records: Array<{ id: string }>, label: string) {
   return ids;
 }
 
-function parsePayment(value: unknown, index: number, schemaVersion: 1 | 2): PaymentExportRecord {
+function parsePayment(value: unknown, index: number, schemaVersion: 1 | 2 | 3): PaymentExportRecord {
   if (!isRecord(value)) throw new Error(`payments[${index}]が正しくありません。`);
+  const recurringPaymentId = schemaVersion < 3 ? null : nullableId(value, "recurringPaymentId", `payments[${index}].recurringPaymentId`, 200);
+  const recurringOccurrenceDate = schemaVersion < 3 ? null : nullableCalendarDate(value, "recurringOccurrenceDate", `payments[${index}].recurringOccurrenceDate`);
+  if ((recurringPaymentId === null) !== (recurringOccurrenceDate === null)) {
+    throw new Error(`payments[${index}]の定期支払い参照が正しくありません。`);
+  }
   const payment: PaymentExportRecord = {
     id: requiredString(value, "id", `payments[${index}].id`, 200),
     amount: safeInteger(value, "amount", `payments[${index}].amount`, 1),
@@ -86,6 +104,8 @@ function parsePayment(value: unknown, index: number, schemaVersion: 1 | 2): Paym
     title: nullableString(value, "title", `payments[${index}].title`, 200),
     groupId: nullableId(value, "groupId", `payments[${index}].groupId`, 200),
     categoryId: schemaVersion === 1 && !hasOwn(value, "categoryId") ? null : nullableId(value, "categoryId", `payments[${index}].categoryId`, 200),
+    recurringPaymentId,
+    recurringOccurrenceDate,
     paidAt: timestamp(value, "paidAt", `payments[${index}].paidAt`),
     createdAt: timestamp(value, "createdAt", `payments[${index}].createdAt`),
     updatedAt: timestamp(value, "updatedAt", `payments[${index}].updatedAt`),
@@ -96,6 +116,35 @@ function parsePayment(value: unknown, index: number, schemaVersion: 1 | 2): Paym
     categoryName: schemaVersion === 1 && !hasOwn(value, "categoryName") ? null : nullableString(value, "categoryName", `payments[${index}].categoryName`, 200),
   };
   return payment;
+}
+
+function parseRecurringPayment(value: unknown, index: number): RecurringPayment {
+  const label = `recurringPayments[${index}]`;
+  if (!isRecord(value)) throw new Error(`${label}が正しくありません。`);
+  if (value.amountType !== "fixed" && value.amountType !== "variable") throw new Error(`${label}.amountTypeが正しくありません。`);
+  if (value.frequency !== "weekly" && value.frequency !== "monthly" && value.frequency !== "yearly") throw new Error(`${label}.frequencyが正しくありません。`);
+  if (typeof value.isActive !== "boolean") throw new Error(`${label}.isActiveが正しくありません。`);
+  const amount = value.amount === null ? null : safeInteger(value, "amount", `${label}.amount`, 1);
+  if (value.amountType === "fixed" && amount === null) throw new Error(`${label}.amountは固定額の場合必須です。`);
+  const startDate = calendarDate(value, "startDate", `${label}.startDate`);
+  const endDate = nullableCalendarDate(value, "endDate", `${label}.endDate`);
+  if (endDate !== null && endDate < startDate) throw new Error(`${label}.endDateは開始日以降にしてください。`);
+  return {
+    id: requiredString(value, "id", `${label}.id`, 200),
+    name: requiredString(value, "name", `${label}.name`, 80),
+    amount,
+    amountType: value.amountType,
+    paymentMethodId: requiredString(value, "paymentMethodId", `${label}.paymentMethodId`, 200),
+    groupId: nullableId(value, "groupId", `${label}.groupId`, 200),
+    categoryId: nullableId(value, "categoryId", `${label}.categoryId`, 200),
+    startDate,
+    endDate,
+    frequency: value.frequency,
+    isActive: value.isActive,
+    createdAt: timestamp(value, "createdAt", `${label}.createdAt`),
+    updatedAt: timestamp(value, "updatedAt", `${label}.updatedAt`),
+    deletedAt: nullableTimestamp(value, "deletedAt", `${label}.deletedAt`),
+  };
 }
 
 function parseCategory(value: unknown, index: number): Category {
@@ -216,35 +265,50 @@ function parseSettings(value: unknown): UserSettings | null {
 
 export function parsePaymentBackup(value: unknown): PaymentImportParseResult {
   try {
-    if (!isRecord(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2)) throw new Error("対応していないバックアップ形式です。");
+    if (!isRecord(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3)) throw new Error("対応していないバックアップ形式です。");
     const schemaVersion = value.schemaVersion;
     const exportedAt = timestamp(value, "exportedAt", "exportedAt");
     const payments = arrayValue(value, "payments", "payments").map((payment, index) => parsePayment(payment, index, schemaVersion));
     const hasEntitySnapshot = hasOwn(value, "groups") || hasOwn(value, "paymentMethods") || hasOwn(value, "settings");
-    if (schemaVersion === 2 && (!hasOwn(value, "groups") || !hasOwn(value, "paymentMethods") || !hasOwn(value, "categories") || !hasOwn(value, "settings"))) {
-      throw new Error("schemaVersion 2のバックアップには全Entity情報が必要です。");
+    if (schemaVersion >= 2 && (!hasOwn(value, "groups") || !hasOwn(value, "paymentMethods") || !hasOwn(value, "categories") || !hasOwn(value, "settings") || (schemaVersion === 3 && !hasOwn(value, "recurringPayments")))) {
+      throw new Error(`schemaVersion ${schemaVersion}のバックアップには全Entity情報が必要です。`);
     }
     if (schemaVersion === 1 && hasEntitySnapshot && (!hasOwn(value, "groups") || !hasOwn(value, "paymentMethods") || !hasOwn(value, "settings"))) {
       throw new Error("バックアップのEntity情報が不足しています。対応する旧形式の場合はEntity情報をすべて省略してください。");
     }
     const legacyEntities = hasEntitySnapshot ? null : parseLegacyEntities(payments, exportedAt);
     const groups = legacyEntities?.groups ?? arrayValue(value, "groups", "groups").map(parseGroup);
-    const categories = schemaVersion === 2 ? arrayValue(value, "categories", "categories").map(parseCategory) : [];
+    const categories = schemaVersion >= 2 ? arrayValue(value, "categories", "categories").map(parseCategory) : [];
+    const recurringPayments = schemaVersion === 3 ? arrayValue(value, "recurringPayments", "recurringPayments").map(parseRecurringPayment) : [];
     const paymentMethods = legacyEntities?.paymentMethods ?? arrayValue(value, "paymentMethods", "paymentMethods").map(parsePaymentMethod);
     const settings = legacyEntities?.settings ?? parseSettings(value.settings);
     const groupIds = uniqueIds(groups, "groups");
     const categoryIds = uniqueIds(categories, "categories");
     const paymentMethodIds = uniqueIds(paymentMethods, "paymentMethods");
+    const recurringPaymentIds = uniqueIds(recurringPayments, "recurringPayments");
     uniqueIds(payments, "payments");
 
+    recurringPayments.forEach((rule, index) => {
+      if (!paymentMethodIds.has(rule.paymentMethodId)) throw new Error(`recurringPayments[${index}]のpaymentMethodIdが存在しません。`);
+      if (rule.groupId && !groupIds.has(rule.groupId)) throw new Error(`recurringPayments[${index}]のgroupIdが存在しません。`);
+      if (rule.categoryId && !categoryIds.has(rule.categoryId)) throw new Error(`recurringPayments[${index}]のcategoryIdが存在しません。`);
+    });
+
+    const occurrenceKeys = new Set<string>();
     payments.forEach((payment, index) => {
       if (payment.groupId && !groupIds.has(payment.groupId)) throw new Error(`payments[${index}]のgroupIdが存在しません。`);
       if (payment.categoryId && !categoryIds.has(payment.categoryId)) throw new Error(`payments[${index}]のcategoryIdが存在しません。`);
       if (!paymentMethodIds.has(payment.paymentMethodId)) throw new Error(`payments[${index}]のpaymentMethodIdが存在しません。`);
+      if (payment.recurringPaymentId) {
+        if (!recurringPaymentIds.has(payment.recurringPaymentId)) throw new Error(`payments[${index}]のrecurringPaymentIdが存在しません。`);
+        const key = `${payment.recurringPaymentId}:${payment.recurringOccurrenceDate}`;
+        if (occurrenceKeys.has(key)) throw new Error(`payments[${index}]の定期支払い予定回が重複しています。`);
+        occurrenceKeys.add(key);
+      }
     });
     if (settings?.currentGroupId && !groupIds.has(settings.currentGroupId)) throw new Error("settings.currentGroupIdが存在しません。");
 
-    return { ok: true, data: { schemaVersion: 2, exportedAt, payments, groups, categories, paymentMethods, settings } };
+    return { ok: true, data: { schemaVersion: 3, exportedAt, payments, groups, categories, recurringPayments, paymentMethods, settings } };
   } catch (cause) {
     return { ok: false, error: cause instanceof Error ? cause.message : "バックアップの内容を確認できません。" };
   }

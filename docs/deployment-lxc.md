@@ -1,6 +1,6 @@
 # Proxmox LXC + Docker Compose デプロイ手順
 
-Issue #36 の再現可能なデプロイ構成。`compose.yaml` は Next.js アプリ、PostgreSQL 17、単発の Drizzle マイグレーションを分離する。これは **既存の Proxmox ホストへ実際に配備する前の手順**であり、公開 DNS、TLS 証明書、Google OAuth Client の設定は別途行う。
+Issue #36 の再現可能なデプロイ構成。`compose.yaml` は Next.js アプリ、PostgreSQL 17、単発の Drizzle マイグレーション、Issue #44 の定期支払いschedulerを分離する。これは **既存の Proxmox ホストへ実際に配備する前の手順**であり、公開 DNS、TLS 証明書、Google OAuth Client の設定は別途行う。
 
 ## 1. LXC と Docker の準備
 
@@ -78,7 +78,7 @@ AUTH_GOOGLE_SECRET=
 docker compose --env-file .env.docker up -d --wait db
 docker compose --env-file .env.docker run --rm migrate
 docker compose --env-file .env.docker run --rm migrate node scripts/bootstrap-single-user.mjs
-docker compose --env-file .env.docker up -d --no-build --wait app
+docker compose --env-file .env.docker up -d --no-build --wait app scheduler
 ```
 
 Bootstrapは同じUUIDなら再実行可能だが、既存OAuthユーザーの支払いデータを統合・転用しない。`SINGLE_USER_ID` を変更しても旧ユーザーの記録は自動移行されず、既存端末も所有者不一致でPushを停止する。変更する際はまずDB/端末のJSONバックアップを取り、手動移行の要否を判断する。
@@ -136,17 +136,17 @@ Nginxで `nginx -t` → reloadした後、`ss -ltn` で443がTailnet IPだけ、
 
 ```bash
 docker compose --env-file .env.docker config -q
-docker compose --env-file .env.docker build app migrate
+docker compose --env-file .env.docker build app migrate scheduler
 docker compose --env-file .env.docker up -d --wait db
 docker compose --env-file .env.docker run --rm migrate
-docker compose --env-file .env.docker up -d --no-build --wait app
+docker compose --env-file .env.docker up -d --no-build --wait app scheduler
 ```
 
 `migrate` は `tools` profile に置いた明示的な一回限りのサービスで、通常の `up` では走らない。`app` は DB の healthcheck を待つが、**マイグレーション完了を自動保証するわけではない**ので、必ず上記の順番に実行する。失敗した場合は新アプリを開始しない。
 
 ```bash
 docker compose --env-file .env.docker ps
-docker compose --env-file .env.docker logs --tail=100 app db
+docker compose --env-file .env.docker logs --tail=100 app scheduler db
 curl -fsS http://127.0.0.1:3000/ -o /dev/null
 curl -fsS http://127.0.0.1:3000/manifest.webmanifest -o /dev/null
 curl -fsS http://127.0.0.1:3000/sw.js -o /dev/null
@@ -154,6 +154,30 @@ curl -fsS http://127.0.0.1:3000/icons/icon-192.png -o /dev/null
 ```
 
 `APP_BIND_ADDRESS` を変更した場合は curl のアドレスも合わせる。さらに HTTPS で実際のスマートフォンから支払い登録、再読込、オフライン登録、オンライン復帰後の同期、Google OAuth（設定した場合）を確認する。PWA のブラウザ E2E は既存 Playwright テストも参照する。
+
+### 定期支払い scheduler（Issue #44）
+
+- `scheduler` はアプリとは独立したNodeプロセス。`DATABASE_URL` でPostgreSQLに直接接続し、ブラウザ/PWAの起動、HTTPアクセス、ログイン状態に依存しない。**DBマイグレーション完了後**に起動する。
+- 認証モードと同期機能の有効性に従う。`local-only` とOAuth未設定の `auto` は何も生成しない。`trusted-proxy-single-user` は固定 `SINGLE_USER_ID` のユーザー分だけ処理し、Google OAuthモードでは同期対象ユーザーのルールを処理する。OAuthの秘密値そのものはworkerに渡さず、Composeから設定有無のフラグのみを渡す。
+- 起動直後と以後約1時間ごとに**日本時間（Asia/Tokyo）**の日付を確認する。固定額・有効なルールだけを対象とし、当日以前の未処理回を通常のPaymentへ記録する。実際の請求・決済成功を確認する機能ではない。
+- `scheduler` を停止した状態でもルールは保持され、再起動時に未処理回を補完する。ただし検索対象は**当日を含む直近366暦日**に制限する（古い未記録回を無制限に自動計上しない）。超過した停止・障害期間の支払いは、利用者が明細を確認して手動で調整する。
+- 支払日はJSTの暦日で計算し、Paymentの `paidAt` はその日の **00:00 JST** とする。毎月の29〜31日や毎年2/29は、存在しない日を**その月の末日へ丸める**。週次は開始日の曜日を維持し、開始日・終了日は含む。時刻変更やDSTの影響を受けない。
+- 支払いIDは`recurring:<ルールID>:<YYYY-MM-DD>`で決定的に生成する。DBの `(user_id, recurring_payment_id, recurring_occurrence_date)` 一意制約とユーザー単位のトランザクションロックで多重起動・再試行時の二重計上を防ぐ。Paymentの変更・論理削除後も同じ予定回は**再生成しない**。
+- 変動額ルールはschedulerによるPayment作成の対象外。アプリで確認待ちの予定を開き、実際の金額を入力して記録する。`local-only`の端末ではルールはローカルに保存できてもサーバー自動記録は利用できない。
+- アーカイブ済み支払い方法とCategoryの参照は保持する。削除済みGroupを参照するルールから生成するときだけGroup紐付けを外す。削除済み支払い方法の参照を検出したルールは安全のためスキップする。
+
+```bash
+# workerの状態・失敗回を確認
+docker compose --env-file .env.docker ps scheduler
+docker compose --env-file .env.docker logs --tail=100 scheduler
+# 一時停止（固定額の自動記録のみ停止。復旧時に対象期間を補完）
+docker compose --env-file .env.docker stop scheduler
+docker compose --env-file .env.docker up -d --no-build scheduler
+# 結果を一度だけ検査する単発実行（同じ予定回の再記録なし）
+docker compose --env-file .env.docker run --rm scheduler node scripts/run-recurring-scheduler.mjs --once
+```
+
+正常なログは `recurring-scheduler-tick`（`created` は新規明細数、`scanned` は処理対象回数）。サーバー同期が有効でないモードでは `recurring-scheduler-disabled` を出力する。接続障害などは `recurring-scheduler-error` として記録し次回に再試行する。`recurring-rule-skipped` はルールの参照先または固定額に問題があることを示す。常時稼働の確認にはDockerの再起動設定とログ監視を併用する。
 
 ## 4. 論理バックアップと復元テスト
 
@@ -183,14 +207,14 @@ docker compose --env-file .env.docker exec -T db \
 実DBへ復元する場合は **DB全消去を伴う作業**なので、バックアップとLXCスナップショットを検証し、アプリを停止してから行う。以下は操作者が対象名とファイルを再確認した上で実行する例。
 
 ```bash
-docker compose --env-file .env.docker stop app
+docker compose --env-file .env.docker stop app scheduler
 # 復元先DBの既存内容は削除される。続行前に対象DBとバックアップを再確認。
 docker compose --env-file .env.docker exec -T db \
   sh -ec 'dropdb --if-exists --force -U "$POSTGRES_USER" "$POSTGRES_DB"; createdb -U "$POSTGRES_USER" "$POSTGRES_DB"'
 docker compose --env-file .env.docker exec -T db \
   sh -c 'pg_restore --no-owner --no-acl -U "$POSTGRES_USER" -d "$POSTGRES_DB"' \
   < backups/＜復元するファイル名＞.dump
-docker compose --env-file .env.docker up -d --no-build --wait app
+docker compose --env-file .env.docker up -d --no-build --wait app scheduler
 ```
 
 復元後はログ、画面、レコード、認証、同期を確認する。復元は同じアプリとDBスキーマの組み合わせで行うのが安全。実DB復元の緊急時は問題発生前のアプリイメージも合わせて使用する。
@@ -200,20 +224,20 @@ docker compose --env-file .env.docker up -d --no-build --wait app
 デプロイ前の `APP_IMAGE_TAG` を記録し、旧アプリイメージを削除しない。更新対象コミットは必要なレビュー・CIが通っていることを確認する。
 
 1. `git pull --ff-only` で更新対象コードを取得し、`.env.docker` の `APP_IMAGE_TAG` をそのコミットの短縮SHAなどに変更する（旧タグを控える）。
-2. `docker compose --env-file .env.docker build app migrate` で新しいタグのイメージを用意する。この時点では旧アプリを切り替えない。
+2. `docker compose --env-file .env.docker build app migrate scheduler` で新しいタグのイメージを用意する。この時点では旧アプリ・schedulerを切り替えない。
 3. `bash scripts/backup-postgres.sh .env.docker` でDBをバックアップし、ファイルの存在・検査結果・外部への退避を確認する。
-4. `docker compose --env-file .env.docker run --rm migrate` を実行する。**失敗したらここで止める**。旧アプリとの後方互換性がないマイグレーションでは、先に `docker compose --env-file .env.docker stop app` して停止時間を取る。
-5. 成功したら `docker compose --env-file .env.docker up -d --no-build --wait app` で切り替え、HTTP・PWA・支払い登録/同期をスモークテストする。
+4. `docker compose --env-file .env.docker stop scheduler` で旧workerを停止してから、`docker compose --env-file .env.docker run --rm migrate` を実行する。**失敗したらここで止める**。旧アプリとの後方互換性がないマイグレーションでは、先に `docker compose --env-file .env.docker stop app` して停止時間を取る。
+5. 成功したら `docker compose --env-file .env.docker up -d --no-build --wait app scheduler` で切り替え、HTTP・PWA・支払い登録/同期・schedulerログをスモークテストする。
 
-アプリの切り戻しが必要なら `.env.docker` の `APP_IMAGE_TAG` を控えた旧タグに戻し、`docker compose --env-file .env.docker up -d --no-build --wait app` を実行する。Compose は保存済みの旧イメージを使用するため、この手順で **再ビルドしない**。ただし **DBスキーマは自動でダウングレードしない**。互換性がない変更ならアプリを停止し、上記のDBバックアップからスキーマ・データを復元して整合性を戻す。復元後の時点以降の更新は失われ得るため、実施前に状況を確認する。
+アプリの切り戻しが必要なら `.env.docker` の `APP_IMAGE_TAG` を控えた旧タグに戻し、`docker compose --env-file .env.docker up -d --no-build --wait app scheduler` を実行する。Compose は保存済みの旧イメージを使用するため、この手順で **再ビルドしない**。ただし **DBスキーマは自動でダウングレードしない**。互換性がない変更ならアプリとschedulerを停止し、上記のDBバックアップからスキーマ・データを復元して整合性を戻す。復元後の時点以降の更新は失われ得るため、実施前に状況を確認する。
 
 ## 6. 日常運用・問題切り分け
 
 ```bash
 docker compose --env-file .env.docker ps
-docker compose --env-file .env.docker logs -f --tail=100 app
-docker compose --env-file .env.docker stop app
-docker compose --env-file .env.docker up -d --no-build app
+docker compose --env-file .env.docker logs -f --tail=100 app scheduler
+docker compose --env-file .env.docker stop app scheduler
+docker compose --env-file .env.docker up -d --no-build app scheduler
 # 全サービスを停止する場合（Volumeは維持）
 docker compose --env-file .env.docker down
 ```
@@ -221,6 +245,7 @@ docker compose --env-file .env.docker down
 - **`db` が unhealthy：** `docker compose ... logs db` で権限・ディスク容量・初期パスワードと既存Volumeの不整合を確認する。初期化後に `.env.docker` のDBパスワードだけ変更しても既存DBのパスワードは更新されない。
 - **`migrate` が失敗：** マイグレーションを繰り返し実行せず、`DATABASE_URL`、DB起動状態、マイグレーション履歴、互換性を確認する。
 - **`app` が unhealthy：** `logs app`、ポート競合、DB接続、メモリ不足を確認。`/` はLocal Onlyでも200応答する設計。
+- **`scheduler` が停止または失敗：** `logs scheduler` とDB接続・ルール参照を確認。修復後に `up -d scheduler` すると直近366日分を冪等に補完する。同期失敗やDB復元後の重複作成を避けるため、支払いを物理削除しない。
 - **Google OAuth の UntrustedHost / callback エラー：** HTTPSの公開URL、`AUTH_URL`、許可済みcallback、proxy側で固定したHost/Forwardedヘッダー、`AUTH_TRUST_HOST` を確認。外部から直接 app:3000 を公開しない。
 - **PWA がオフライン動作しない：** HTTPSのsecure context、`/sw.js`、`/manifest.webmanifest`、`/_next/static/` の配信を確認する。サイト URL を変えた場合のIndexedDBは別Originとなる。
 - **LXC内で Docker が起動しない：** nesting/keyctl、backing filesystem、cgroup、ストレージドライバを再確認し、必要なら VM 方式へ移行する。

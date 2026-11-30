@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildPaymentExportData, serializePaymentExportCsv, serializePaymentExportJson } from "../src/lib/payment-export";
-import type { Category, Group, Payment, PaymentMethod, UserSettings } from "../src/lib/types";
+import type { Category, Group, Payment, PaymentMethod, RecurringPayment, UserSettings } from "../src/lib/types";
 
 function payment(id: string, overrides: Partial<Payment> = {}): Payment {
   const timestamp = "2026-09-09T12:00:00.000Z";
@@ -11,6 +11,8 @@ function payment(id: string, overrides: Partial<Payment> = {}): Payment {
     title: "昼食, \"定食\"\r\n2行目",
     groupId: "trip",
     categoryId: "archived-category",
+    recurringPaymentId: null,
+    recurringOccurrenceDate: null,
     paidAt: timestamp,
     createdAt: timestamp,
     updatedAt: timestamp,
@@ -32,20 +34,28 @@ const paymentMethods: PaymentMethod[] = [
   { id: "archived-method", name: "旧カード", sortOrder: 0, isActive: false, createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", deletedAt: null },
 ];
 
+const recurringPayments: RecurringPayment[] = [{
+  id: "recurring-rent", name: "家賃", amount: 50000, amountType: "fixed",
+  paymentMethodId: "archived-method", groupId: "trip", categoryId: "archived-category",
+  startDate: "2026-01-31", endDate: null, frequency: "monthly", isActive: false,
+  createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", deletedAt: null,
+}];
+
 const settings: UserSettings = { id: "local", currentGroupId: "trip", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
 
 describe("payment export", () => {
   it("builds an import-ready snapshot with readable relation names", () => {
     const activePayment = payment("active");
     const deletedPayment = payment("deleted", { deletedAt: "2026-09-09T13:00:00.000Z" });
-    const data = buildPaymentExportData([activePayment, deletedPayment], groups, paymentMethods, settings, "2026-09-09T15:00:00.000Z", categories);
+    const data = buildPaymentExportData([activePayment, deletedPayment], groups, paymentMethods, settings, "2026-09-09T15:00:00.000Z", categories, recurringPayments);
 
     expect(data).toEqual({
-      schemaVersion: 2,
+      schemaVersion: 3,
       exportedAt: "2026-09-09T15:00:00.000Z",
       payments: [{ ...activePayment, groupName: "京都旅行", paymentMethodName: "旧カード", categoryName: "食費" }],
       groups,
       categories,
+      recurringPayments,
       paymentMethods,
       settings,
     });
@@ -79,9 +89,10 @@ describe("payment export", () => {
   it("backs up archived categories even when there are no payments", () => {
     const data = buildPaymentExportData([], [], [], null, "2026-09-09T15:00:00.000Z", categories);
     expect(JSON.parse(serializePaymentExportJson(data))).toMatchObject({
-      schemaVersion: 2,
+      schemaVersion: 3,
       payments: [],
       categories: [{ id: "archived-category", isActive: false }],
+      recurringPayments: [],
     });
   });
 
@@ -125,5 +136,26 @@ describe("payment export", () => {
     const dangerousCategory = { ...categories[0], name: "=WEBSERVICE()" };
     const csv = serializePaymentExportCsv(buildPaymentExportData([payment("danger")], groups, paymentMethods, settings, "2026-09-09T15:00:00.000Z", [dangerousCategory]));
     expect(csv).toContain('"\'=WEBSERVICE()"');
+  });
+
+  it("exports recurring rules and deleted occurrence tombstones in JSON, never deleted rows in CSV", () => {
+    const recorded = payment("recurring:recurring-rent:2026-01-31", {
+      recurringPaymentId: recurringPayments[0].id,
+      recurringOccurrenceDate: "2026-01-31",
+      deletedAt: "2026-02-01T00:00:00.000Z",
+    });
+    const ordinaryDeleted = payment("ordinary-deleted", { deletedAt: "2026-02-01T00:00:00.000Z" });
+    const data = buildPaymentExportData([recorded, ordinaryDeleted], groups, paymentMethods, settings, "2026-09-09T15:00:00.000Z", categories, recurringPayments);
+
+    expect(data.schemaVersion).toBe(3);
+    expect(data.recurringPayments).toEqual(recurringPayments);
+    expect(data.payments).toEqual([expect.objectContaining({
+      id: recorded.id,
+      recurringPaymentId: recorded.recurringPaymentId,
+      recurringOccurrenceDate: recorded.recurringOccurrenceDate,
+      deletedAt: recorded.deletedAt,
+    })]);
+    expect(serializePaymentExportCsv(data)).not.toContain(recorded.id);
+    expect(serializePaymentExportJson(data)).toContain('"recurringPaymentId": "recurring-rent"');
   });
 });

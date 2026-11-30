@@ -113,6 +113,40 @@ describe("authenticated push payload validation", () => {
     expect(() => parsePushRequest({ operations: [operation({ id: "bad-category-active", type: "CATEGORY_DELETE", entityId: "category-1", payload: { ...category, isActive: "true" } })] })).toThrow("payload.isActive must be a boolean");
   });
 
+  it("validates recurring rules, calendar dates, and the linked occurrence pair", () => {
+    const rule = {
+      id: "rule-1", name: "毎月の会費", amount: 1200, amountType: "fixed",
+      paymentMethodId: "method-1", groupId: null, categoryId: null,
+      startDate: "2024-01-31", endDate: null, frequency: "monthly", isActive: true,
+      createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    };
+    const upsert = (payload: Record<string, unknown>) => operation({
+      type: "RECURRING_UPSERT", entityId: "rule-1", payload,
+    });
+    const parsed = parsePushRequest({ operations: [upsert(rule)] }).operations[0];
+    expect(parsed).toMatchObject({ type: "RECURRING_UPSERT", payload: rule });
+
+    const legacy = parsePushRequest({ operations: [operation()] }).operations[0];
+    if (legacy.type !== "PAYMENT_UPSERT") throw new Error("expected payment");
+    expect(legacy.payload.recurringPaymentId).toBeUndefined();
+    expect(legacy.payload.recurringOccurrenceDate).toBeUndefined();
+    const linked = parsePushRequest({ operations: [operation({
+      payload: {
+        ...operation().payload, recurringPaymentId: "rule-1", recurringOccurrenceDate: "2024-02-29",
+      },
+    })] }).operations[0];
+    expect(linked).toMatchObject({ payload: { recurringPaymentId: "rule-1", recurringOccurrenceDate: "2024-02-29" } });
+
+    expect(() => parsePushRequest({ operations: [upsert({ ...rule, amount: null })] })).toThrow("payload.amount");
+    expect(() => parsePushRequest({ operations: [upsert({ ...rule, startDate: "2025-02-29" })] })).toThrow("payload.startDate");
+    expect(() => parsePushRequest({ operations: [upsert({ ...rule, endDate: "2023-12-31" })] })).toThrow("payload.endDate");
+    expect(() => parsePushRequest({ operations: [upsert({ ...rule, frequency: "daily" })] })).toThrow("payload.frequency");
+    expect(() => parsePushRequest({ operations: [operation({ payload: { ...operation().payload, recurringPaymentId: "rule-1" } })] })).toThrow("recurrence fields");
+    expect(() => parsePushRequest({ operations: [operation({ payload: { ...operation().payload, recurringPaymentId: "rule-1", recurringOccurrenceDate: "2024-02-30" } })] })).toThrow("payload.recurringOccurrenceDate");
+    expect(parsePushRequest({ operations: [upsert({ ...rule, amountType: "variable", amount: null })] }).operations[0])
+      .toMatchObject({ payload: { amountType: "variable", amount: null } });
+  });
+
   it("rejects malformed operations before opening a database transaction", () => {
     expect(() =>
       parsePushRequest({

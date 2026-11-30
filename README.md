@@ -23,10 +23,10 @@ cp .env.docker.example .env.docker
 chmod 600 .env.docker
 # .env.docker のパスワード、DATABASE_URL、APP_IMAGE_TAGなどを編集
 docker compose --env-file .env.docker config -q
-docker compose --env-file .env.docker build app migrate
+docker compose --env-file .env.docker build app migrate scheduler
 docker compose --env-file .env.docker up -d --wait db
 docker compose --env-file .env.docker run --rm migrate
-docker compose --env-file .env.docker up -d --no-build --wait app
+docker compose --env-file .env.docker up -d --no-build --wait app scheduler
 ```
 
 ポートは初期状態では `127.0.0.1:3000` にのみ公開され、DBのポートはホストに公開しません。既存リバースプロキシからのHTTPS公開とGoogle OAuthは別途設定が必要です。**実運用に入る前に** [LXCデプロイ・更新・バックアップ/復元手順](docs/deployment-lxc.md) を確認してください。通常の更新で `docker compose down -v` は実行しません。
@@ -40,6 +40,18 @@ docker compose --env-file .env.docker up -d --no-build --wait app
 3. 同じLXC内のリバースプロキシのみから `127.0.0.1:3000` に接続し、外部からの秘密ヘッダーを**必ず上書き**する。HTTPSの443はTailscale IPにのみbindし、Split DNSとDNS-01証明書、Tailnet ACLを設定する。
 
 詳細な [Tailscale + Nginx設定・疎通試験・復旧手順](docs/deployment-lxc.md#tailscale限定の単一ユーザー同期-issue-38) を必ず確認してください。端末で初めて同期する時は明示確認が必要で、既存の別IDに紐づく端末は自動的に切り替わりません。
+
+## 定期支払い（Issue #44）
+
+設定画面から「定期支払い」を開くと、毎週・毎月・毎年のルールを作成・編集・停止できます。GroupとCategoryは任意指定で、支払い方法は必須です。
+
+- **固定額**：サーバーに同期したルールを独立したDocker Compose `scheduler` が予定日に通常のPaymentとして記録します（ブラウザを開く必要なし）。実際の銀行・カード決済を確認する処理ではありません。
+- **変動額**：予定日の確認待ち一覧に表示し、実際の金額を入力するまではPaymentを作成しません。未記録の固定額予定も手動で補完できます。
+- 日本時間（Asia/Tokyo）の暦日を使い、月末の存在しない日はその月の末日へ丸めます。サーバー再開時は当日を含む直近366日の未処理回を補完します。
+- 同じ予定回は端末・サーバー共通の決定的なPayment IDとDB一意制約で識別し、編集・論理削除後は再自動記録しません。
+- サーバー同期がない`local-only`では自動記録されません。ローカルのルールは保存でき、予定の手動記録は可能です。
+
+初回デプロイでは**必ずmigrationを実行してからschedulerを起動**してください。JSONバックアップはschemaVersion 3で定期ルールと削除済み予定回の記録を保持します。復元時はschedulerを止めて取り込み・同期を済ませてから再開してください。詳細は[デプロイ手順](docs/deployment-lxc.md#定期支払い-schedulerissue-44)にあります。
 
 ## 環境変数
 
@@ -75,6 +87,7 @@ docker compose --env-file .env.docker up -d --no-build --wait app
 - 支払いの編集・論理削除
 - グループ作成、Current Group設定、詳細・合計、削除時の支払いグループ解除
 - 支払い方法の追加、名前変更、並び替え、アーカイブ・再表示
+- 定期支払いルール（固定額のサーバー自動記録、変動額の確認後記録）
 
 ## 認証（Issue #1）
 
