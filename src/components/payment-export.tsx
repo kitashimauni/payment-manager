@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { buildPaymentExportData, serializePaymentExportCsv, serializePaymentExportJson } from "@/lib/payment-export";
-import type { Category, Group, Payment, PaymentMethod, UserSettings } from "@/lib/types";
+import type { Category, Group, Payment, PaymentMethod, RecurringPayment, UserSettings } from "@/lib/types";
 
 function localDateInputValue(date: Date) {
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -22,18 +22,19 @@ function downloadFile(content: string, filename: string, type: string) {
   window.setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-export function PaymentExport({ payments, groups, categories, paymentMethods, settings }: { payments: Payment[]; groups: Group[]; categories: Category[]; paymentMethods: PaymentMethod[]; settings: UserSettings | null }) {
+export function PaymentExport({ payments, groups, categories, paymentMethods, recurringPayments = [], settings }: { payments: Payment[]; groups: Group[]; categories: Category[]; paymentMethods: PaymentMethod[]; recurringPayments?: RecurringPayment[]; settings: UserSettings | null }) {
   const [message, setMessage] = useState("");
   const [includeSecretInCsv, setIncludeSecretInCsv] = useState(false);
   const availablePaymentCount = payments.filter((payment) => !payment.deletedAt).length;
   const secretCount = payments.filter((payment) => !payment.deletedAt && payment.isSecret === true).length;
   const availableCsvCount = includeSecretInCsv ? availablePaymentCount : availablePaymentCount - secretCount;
-  // Category and other entity snapshots remain useful even without payments.
-  const hasJsonData = availablePaymentCount > 0 || groups.length > 0 || categories.length > 0 || paymentMethods.length > 0 || Boolean(settings);
+  // Preserve recurring occurrence tombstones for safe restoration even with no live payments.
+  const recurringTombstoneCount = payments.filter((payment) => payment.deletedAt && payment.recurringPaymentId && payment.recurringOccurrenceDate).length;
+  const hasJsonData = availablePaymentCount > 0 || recurringTombstoneCount > 0 || groups.length > 0 || categories.length > 0 || recurringPayments.length > 0 || paymentMethods.length > 0 || Boolean(settings);
 
   function exportFile(format: "csv" | "json") {
     const exportedAt = new Date().toISOString();
-    const data = buildPaymentExportData(payments, groups, paymentMethods, settings, exportedAt, categories);
+    const data = buildPaymentExportData(payments, groups, paymentMethods, settings, exportedAt, categories, recurringPayments);
     const date = localDateInputValue(new Date());
     if (format === "csv") {
       downloadFile(serializePaymentExportCsv(data, { includeSecret: includeSecretInCsv }), `payment-log-${date}.csv`, "text/csv");
@@ -41,7 +42,7 @@ export function PaymentExport({ payments, groups, categories, paymentMethods, se
       return;
     }
     downloadFile(serializePaymentExportJson(data), `payment-log-${date}.json`, "application/json");
-    setMessage(`${data.payments.length}件をJSONで出力しました（シークレットを含む全件）`);
+    setMessage(`${availablePaymentCount}件の支払いと${recurringPayments.length}件の定期ルールをJSONで出力しました（シークレットを含む全件）`);
   }
 
   return (
@@ -56,7 +57,7 @@ export function PaymentExport({ payments, groups, categories, paymentMethods, se
         <button className="secondary-button" type="button" onClick={() => exportFile("csv")} disabled={availableCsvCount === 0}>CSVをダウンロード</button>
         <button className="secondary-button" type="button" onClick={() => exportFile("json")} disabled={!hasJsonData}>JSONをダウンロード</button>
       </div>
-      <p className="helper-text export-note">JSONはシークレットを含む未削除の全件とカテゴリ{categories.length}件をバックアップします。CSVにはカテゴリID・名称も含まれます。CSV・JSONとも論理削除済みの支払いは含みません。シークレットは表示上の非表示であり、暗号化やアクセス制御ではありません。</p>
+      <p className="helper-text export-note">JSONはシークレットを含む未削除の支払い全件、カテゴリ{categories.length}件、定期ルール{recurringPayments.length}件をバックアップします。再生成防止のため削除済みの定期支払い記録{recurringTombstoneCount}件も保持します。CSVにはカテゴリと定期ルールの参照ID・予定日が含まれますが、削除済みの記録は含みません。シークレットは表示上の非表示であり、暗号化やアクセス制御ではありません。</p>
       {message ? <p className="helper-text export-message" aria-live="polite">{message}</p> : null}
     </section>
   );

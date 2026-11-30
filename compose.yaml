@@ -72,6 +72,28 @@ services:
       - backend
     restart: "no"
 
+  scheduler:
+    image: payment-manager-scheduler:${APP_IMAGE_TAG:-local}
+    build:
+      context: .
+      target: scheduler
+    restart: unless-stopped
+    stop_grace_period: 30s
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: ${DATABASE_URL:?set DATABASE_URL in .env.docker}
+      AUTH_MODE: ${AUTH_MODE:-auto}
+      SINGLE_USER_ID: ${SINGLE_USER_ID:-}
+      # Presence flags only: worker never needs OAuth signing/client secrets.
+      SCHEDULER_AUTH_SECRET_PRESENT: ${AUTH_SECRET:+yes}
+      SCHEDULER_GOOGLE_ID_PRESENT: ${AUTH_GOOGLE_ID:+yes}
+      SCHEDULER_GOOGLE_SECRET_PRESENT: ${AUTH_GOOGLE_SECRET:+yes}
+    networks:
+      - backend
+
 volumes:
   postgres_data:
 

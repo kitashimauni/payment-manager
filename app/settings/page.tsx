@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { getSettings, getSyncState, listCategories, listGroups, listOutbox, listPaymentMethods, listPayments, seedDefaultData, subscribeToLocalDataChanges, subscribeToOutboxChanges, trySync } from "@/lib/db";
-import type { Category, Group, Payment, PaymentMethod, SyncState, UserSettings } from "@/lib/types";
+import { getSettings, getSyncState, listCategories, listGroups, listOutbox, listPaymentMethods, listPayments, listRecurringPayments, seedDefaultData, subscribeToLocalDataChanges, subscribeToOutboxChanges, trySync } from "@/lib/db";
+import type { Category, Group, Payment, PaymentMethod, RecurringPayment, SyncState, UserSettings } from "@/lib/types";
 import { OfflineAwareLink } from "@/components/offline-aware-link";
 import { PaymentExport } from "@/components/payment-export";
 import { PaymentImport } from "@/components/payment-import";
@@ -16,19 +16,21 @@ export default function SettingsPage() {
   const [groups, setGroups] = useState<Group[]>([]);
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethod[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [recurringPayments, setRecurringPayments] = useState<RecurringPayment[]>([]);
   const [settings, setSettings] = useState<UserSettings | null>(null);
   const [syncMessage, setSyncMessage] = useState("サーバー接続を確認中…");
   const syncUserId = identity.status === "authenticated" ? identity.userId : null;
 
   async function refresh() {
     await seedDefaultData();
-    const [outbox, state, nextPayments, nextGroups, nextPaymentMethods, nextCategories, nextSettings] = await Promise.all([listOutbox(), getSyncState(), listPayments(), listGroups(), listPaymentMethods(true), listCategories(true), getSettings()]);
+    const [outbox, state, nextPayments, nextGroups, nextPaymentMethods, nextCategories, nextRecurring, nextSettings] = await Promise.all([listOutbox(), getSyncState(), listPayments(true), listGroups(), listPaymentMethods(true), listCategories(true), listRecurringPayments(true), getSettings()]);
     setPending(outbox.length);
     setSyncState(state);
     setPayments(nextPayments);
     setGroups(nextGroups);
     setPaymentMethods(nextPaymentMethods);
     setCategories(nextCategories);
+    setRecurringPayments(nextRecurring);
     setSettings(nextSettings ?? null);
   }
 
@@ -53,9 +55,10 @@ export default function SettingsPage() {
     <div className="settings-grid">
       <OfflineAwareLink className="settings-link" href="/settings/payment-methods"><div><h3>支払い方法</h3><p>追加・名前変更・並び替え・アーカイブ</p></div><span className="row-chevron" aria-hidden="true">›</span></OfflineAwareLink>
       <OfflineAwareLink className="settings-link" href="/settings/categories"><div><h3>カテゴリ</h3><p>食費・交通費などを追加・名前変更・アーカイブ</p></div><span className="row-chevron" aria-hidden="true">›</span></OfflineAwareLink>
+      <OfflineAwareLink className="settings-link" href="/recurring"><div><h3>定期支払い</h3><p>サブスク・家賃・変動額の予定を管理</p></div><span className="row-chevron" aria-hidden="true">›</span></OfflineAwareLink>
       <div className="settings-link"><div><h3>データの保存</h3><p>IndexedDB / この端末に保存</p></div><span className="tag">LOCAL FIRST</span></div>
     </div>
-    <PaymentExport payments={payments} groups={groups} categories={categories} paymentMethods={paymentMethods} settings={settings} />
+    <PaymentExport payments={payments} groups={groups} categories={categories} paymentMethods={paymentMethods} recurringPayments={recurringPayments} settings={settings} />
     <PaymentImport />
     <section className="panel" style={{ marginTop: 16 }}>
       <div className="panel-heading"><h2>同期ステータス</h2><button className="small-button" type="button" onClick={() => void sync()}>今すぐ確認</button></div>

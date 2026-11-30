@@ -7,6 +7,8 @@ const operationTypes = [
   "GROUP_DELETE",
   "CATEGORY_UPSERT",
   "CATEGORY_DELETE",
+  "RECURRING_UPSERT",
+  "RECURRING_DELETE",
   "PAYMENT_METHOD_UPSERT",
   "SETTINGS_UPSERT",
 ] as const satisfies readonly OutboxOperationType[];
@@ -27,7 +29,24 @@ export type PaymentPushPayload = TimestampPayload & {
   groupId: string | null;
   /** Omitted by pre-category clients; preserve existing assignment on updates. */
   categoryId?: string | null;
+  /** Older clients omit recurrence fields entirely; never clear on updates. */
+  recurringPaymentId?: string | null;
+  recurringOccurrenceDate?: string | null;
   paidAt: string;
+};
+
+export type RecurrencePushPayload = TimestampPayload & {
+  id: string;
+  name: string;
+  amount: number | null;
+  amountType: "fixed" | "variable";
+  paymentMethodId: string;
+  groupId: string | null;
+  categoryId: string | null;
+  startDate: string;
+  endDate: string | null;
+  frequency: "weekly" | "monthly" | "yearly";
+  isActive: boolean;
 };
 
 export type GroupPushPayload = TimestampPayload & {
@@ -60,6 +79,7 @@ export type PushPayload =
   | PaymentPushPayload
   | GroupPushPayload
   | CategoryPushPayload
+  | RecurrencePushPayload
   | PaymentMethodPushPayload
   | SettingsPushPayload;
 
@@ -75,6 +95,7 @@ export type PushOperation =
   | PushOperationBase<"PAYMENT_UPSERT" | "PAYMENT_DELETE", PaymentPushPayload>
   | PushOperationBase<"GROUP_UPSERT" | "GROUP_DELETE", GroupPushPayload>
   | PushOperationBase<"CATEGORY_UPSERT" | "CATEGORY_DELETE", CategoryPushPayload>
+  | PushOperationBase<"RECURRING_UPSERT" | "RECURRING_DELETE", RecurrencePushPayload>
   | PushOperationBase<"PAYMENT_METHOD_UPSERT", PaymentMethodPushPayload>
   | PushOperationBase<"SETTINGS_UPSERT", SettingsPushPayload>;
 
@@ -112,6 +133,18 @@ function isoDate(value: unknown, field: string): string {
   return parsed;
 }
 
+/** Calendar date without a time component, deliberately independent of UTC offset. */
+function calendarDate(value: unknown, field: string): string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw new PushValidationError(`${field} must be a YYYY-MM-DD calendar date`);
+  }
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
+    throw new PushValidationError(`${field} must be a valid calendar date`);
+  }
+  return value;
+}
+
 function positiveInteger(value: unknown, field: string): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
     throw new PushValidationError(`${field} must be a positive integer`);
@@ -144,6 +177,12 @@ function timestampPayload(value: unknown, field: string): TimestampPayload {
 
 function paymentPayload(value: unknown): PaymentPushPayload {
   const payload = record(value, "payload");
+  const hasRule = payload.recurringPaymentId !== undefined;
+  const hasOccurrence = payload.recurringOccurrenceDate !== undefined;
+  if (hasRule !== hasOccurrence ||
+    (hasRule && ((payload.recurringPaymentId === null) !== (payload.recurringOccurrenceDate === null)))) {
+    throw new PushValidationError("payload recurrence fields must both be null or both populated");
+  }
   return {
     ...timestampPayload(payload, "payload"),
     id: stringValue(payload.id, "payload.id"),
@@ -153,7 +192,44 @@ function paymentPayload(value: unknown): PaymentPushPayload {
     isSecret: payload.isSecret === undefined ? undefined : booleanValue(payload.isSecret, "payload.isSecret"),
     groupId: nullableString(payload.groupId, "payload.groupId"),
     categoryId: payload.categoryId === undefined ? undefined : nullableString(payload.categoryId, "payload.categoryId"),
+    ...(hasRule ? {
+      recurringPaymentId: nullableString(payload.recurringPaymentId, "payload.recurringPaymentId"),
+      recurringOccurrenceDate: payload.recurringOccurrenceDate === null ? null : calendarDate(payload.recurringOccurrenceDate, "payload.recurringOccurrenceDate"),
+    } : {}),
     paidAt: isoDate(payload.paidAt, "payload.paidAt"),
+  };
+}
+
+function recurrencePayload(value: unknown): RecurrencePushPayload {
+  const payload = record(value, "payload");
+  if (payload.amountType !== "fixed" && payload.amountType !== "variable") {
+    throw new PushValidationError("payload.amountType must be fixed or variable");
+  }
+  if (payload.frequency !== "weekly" && payload.frequency !== "monthly" && payload.frequency !== "yearly") {
+    throw new PushValidationError("payload.frequency must be weekly, monthly or yearly");
+  }
+  const amount = payload.amount === null ? null : positiveInteger(payload.amount, "payload.amount");
+  if (payload.amountType === "fixed" && amount === null) {
+    throw new PushValidationError("payload.amount must be a positive integer for fixed rules");
+  }
+  const startDate = calendarDate(payload.startDate, "payload.startDate");
+  const endDate = payload.endDate === null ? null : calendarDate(payload.endDate, "payload.endDate");
+  if (endDate !== null && endDate < startDate) throw new PushValidationError("payload.endDate must not precede startDate");
+  const name = stringValue(payload.name, "payload.name", 80);
+  if (!name.trim()) throw new PushValidationError("payload.name must not be blank");
+  return {
+    ...timestampPayload(payload, "payload"),
+    id: stringValue(payload.id, "payload.id"),
+    name,
+    amount,
+    amountType: payload.amountType,
+    paymentMethodId: stringValue(payload.paymentMethodId, "payload.paymentMethodId"),
+    groupId: nullableString(payload.groupId, "payload.groupId"),
+    categoryId: nullableString(payload.categoryId, "payload.categoryId"),
+    startDate,
+    endDate,
+    frequency: payload.frequency,
+    isActive: booleanValue(payload.isActive, "payload.isActive"),
   };
 }
 
@@ -263,6 +339,13 @@ function parseOperation(value: unknown): PushOperation {
     case "CATEGORY_DELETE":
       {
         const payload = categoryPayload(operation.payload);
+        assertEntityId(payload);
+        return { id, type, entityId, payload, createdAt };
+      }
+    case "RECURRING_UPSERT":
+    case "RECURRING_DELETE":
+      {
+        const payload = recurrencePayload(operation.payload);
         assertEntityId(payload);
         return { id, type, entityId, payload, createdAt };
       }

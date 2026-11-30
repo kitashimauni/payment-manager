@@ -103,6 +103,29 @@ describe("sync pull cursor", () => {
     expect(() => parseSyncPullResponse({ changes: [{ type: "CATEGORY_UPSERT", entityId: "food", payload: { ...payload, isActive: "false" } }], nextCursor: null, hasMore: false })).toThrow("change.payload.isActive must be a boolean");
   });
 
+  it("validates recurring rules and occurrence linkage before applying server changes", () => {
+    const timestamp = "2026-09-07T00:00:00.000Z";
+    const rule = {
+      id: "monthly-rent", name: "家賃", amount: 80000, amountType: "fixed",
+      paymentMethodId: "cash", groupId: null, categoryId: null,
+      frequency: "monthly", startDate: "2026-01-31", endDate: null, isActive: true,
+      createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    };
+    const changes = [{ type: "RECURRING_UPSERT", entityId: rule.id, payload: rule }];
+    expect(parseSyncPullResponse({ changes, nextCursor: null, hasMore: false }).changes).toEqual(changes);
+    expect(() => parseSyncPullResponse({ changes: [{ ...changes[0], payload: { ...rule, startDate: "2026-02-30" } }], nextCursor: null, hasMore: false })).toThrow("startDate");
+    expect(() => parseSyncPullResponse({ changes: [{ ...changes[0], payload: { ...rule, amount: null } }], nextCursor: null, hasMore: false })).toThrow("fixed recurring amount");
+
+    const payment = {
+      id: "recurring:monthly-rent:2026-01-31", amount: 80000, title: "家賃",
+      paymentMethodId: "cash", groupId: null, categoryId: null, isSecret: false,
+      recurringPaymentId: "monthly-rent", recurringOccurrenceDate: "2026-01-31",
+      paidAt: timestamp, createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    };
+    expect(parseSyncPullResponse({ changes: [{ type: "PAYMENT_UPSERT", entityId: payment.id, payload: payment }], nextCursor: null, hasMore: false }).changes[0]).toMatchObject({ payload: { recurringPaymentId: "monthly-rent", recurringOccurrenceDate: "2026-01-31" } });
+    expect(() => parseSyncPullResponse({ changes: [{ type: "PAYMENT_UPSERT", entityId: payment.id, payload: { ...payment, recurringOccurrenceDate: null } }], nextCursor: null, hasMore: false })).toThrow("recurring identity");
+  });
+
   it("validates authoritative changes in a push response", () => {
     const response = parseSyncPushResponse({
       accepted: ["operation-1"],

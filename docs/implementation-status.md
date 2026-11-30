@@ -11,9 +11,10 @@
 | Payment編集/削除 | 実装済み | 論理削除、金額・方法・名目・グループ・カテゴリ・日時・シークレット指定の編集 |
 | Group | 実装済み | 作成、詳細、合計、件数、Current Group、削除時の紐付け解除 |
 | Category（Issue #45） | 実装済み | Groupから独立したユーザー定義のカテゴリ。作成・改名・アーカイブ・再表示。Paymentごとに任意1件、未分類可。アーカイブ後も過去の支払いには名前を残し、カテゴリ別履歴・一括変更・期間集計を提供 |
+| 定期支払い（Issue #44） | 実装済み | 毎週/毎月/毎年の固定額・変動額ルール、次回予定・停止/再開。固定額は独立schedulerがJSTの予定日にサーバーPaymentへ自動記録（停止中直近366日補完）、変動額は金額確認後に手動記録。ユーザー/ルール/予定回の一意制約と論理削除の履歴保持 |
 | Payment Method | 実装済み | 追加、名称変更、並び替え、アーカイブ、再表示 |
-| データExport/Import | 実装済み | 設定画面からUTF-8 CSV / schemaVersion付きJSONをダウンロードし、JSONは内容確認後に取り込める。JSON v2でCategory一覧とPayment.categoryIdを保持、v1も読み込める。JSONはシークレットを含む全未削除Payment、CSVは初期状態でシークレット除外（独立チェックで含められる）。Group・Payment Method・Settingsも含める |
-| Local First | 実装済み | IndexedDBの `payments` / `groups` / `categories` / `paymentMethods` / `settings` / `outbox` / `syncState` |
+| データExport/Import | 実装済み | 設定画面からUTF-8 CSV / schemaVersion付きJSONをダウンロードし、JSONは内容確認後に取り込める。JSON v3でCategoryと定期ルール/予定回を保持、v1/v2も読み込める。JSONはシークレットと削除済み定期Paymentの処理済み証跡を含み、CSVは初期状態でシークレット除外（独立チェックで含められる）。Group・Payment Method・Settingsも含める |
+| Local First | 実装済み | IndexedDB v3の `payments` / `groups` / `categories` / `recurringPayments` / `paymentMethods` / `settings` / `outbox` / `syncState` |
 | オフライン利用 | 実装済み | Service Worker、通信状態表示、ローカル登録 |
 | Sync API | Push/Pull実装済み | 端末・アカウント確認済みの`POST /api/sync/push`でOutboxをPostgreSQLへupsertし、`GET /api/sync/pull?cursor=...`でユーザー所有の変更をサーバー採番の`sync_version`順で返す。Pull結果はOutboxを生成せずIndexedDBへ適用し、未認証・確認前・未設定時はOutboxを保持する |
 | 認証 | Issue #1の基盤を実装済み | Auth.js + Google OAuth、Auth.js生成のUUIDユーザーID、未設定時のLocal Only表示、OAuth `accounts`テーブル |
@@ -31,7 +32,10 @@
 - **CategoryとGroupは独立した分類軸**とする。Groupは旅行・プロジェクトなどのまとまり、Categoryは食費・交通費などの支出種類。1 Paymentに各1つずつ任意で設定でき、どちらの変更ももう一方を変更しない。Categoryは空のカタログから自由に作成する（固定カテゴリは配布しない）。複数カテゴリへの配賦や階層化、自動分類は対象外。
 - Categoryは`isActive`と`deletedAt`を持ち、新規選択肢には未削除のactiveだけを出す。通常の管理UIではアーカイブ/復元を提供する。アーカイブ・論理削除をしてもPayment.categoryIdを解除せず、既存の参照と歴史的な名称を保持する。履歴・検索・集計ではアーカイブ済みを明示し、未分類の項目も独立して集計する。
 - IndexedDBはバージョン2で`categories`ストアを追加し、旧Paymentの未存在`categoryId`は`null`で正規化する。Categoryと支払いの更新はOutboxへ原子的に記録し、同期では`CATEGORY_UPSERT`/`CATEGORY_DELETE`をPaymentより先にPushする。PostgreSQLは所有ユーザーを含む複合外部キー/索引でCategory参照を保護する。同期のLWWは従来どおりEntityごとの`updatedAt`判定とし、旧Push/Pullで`categoryId`を省略されたときに新しい端末が設定したカテゴリを誤って解除しない。
-- JSONバックアップは`schemaVersion: 2`でカテゴリカタログとPaymentのカテゴリID/名称を含み、旧v1 JSONの読み込みは未分類（`null`）として互換対応する。CSV末尾にカテゴリID・名称列を追加し、以前の列の順序とシークレット除外の既定動作を維持する。ImportでCategory、Group、Payment Methodを先に読み込み、Paymentからの参照切れを検証する。定期支払い（Issue #44）のカテゴリ指定はそちらの実装段階で連携する。
+- JSONバックアップは`schemaVersion: 3`でカテゴリ・定期ルール・Payment予定回ID/日付を保持する。旧v1/v2 JSONの読み込みは空の定期ルールとして互換対応し、旧カテゴリ互換も維持する。CSVにはカテゴリID/名称と定期ルールID/予定日を末尾に追加し、シークレット除外の既定動作は変更しない。定期Paymentが論理削除されても処理済みの証跡をJSONへ含め、scheduler再実行時の二重計上を防ぐ。
+
+- 定期ルールは通常のPaymentと別Entityで、IndexedDB v3/Outboxとユーザー所有のPostgreSQLテーブルへ同期する。固定額はDocker Compose独立`scheduler`がアプリ/PWA不在でもJSTで1時間ごとに当日以前の回を直接DB登録する。変動額は画面上の確認待ちから実額で手動登録し、サーバーは勝手にPaymentを作らない。月次/年次の日付は元の開始日を基準に短い月の末日へ丸め、再開時の補完は直近366日。新規自動Paymentの`syncVersion`でPullへ反映し、端末由来のOutboxを必要としない。
+- 定期Payment IDを`recurring:<ruleId>:<YYYY-MM-DD>`で決定的に生成し、DBでは`(user_id, recurring_payment_id, recurring_occurrence_date)`を一意にする。ユーザー単位のadvisory lockと`ON CONFLICT DO NOTHING`により多重worker/同時Pushが重複しない。既存Paymentは金額・名目の編集や論理削除後もschedulerが上書き・再生成しない。特に、端末がオフラインで先に削除し、後からschedulerがサーバーに同じ予定回を生成した場合でも、Pushされた定期Paymentのtombstoneを通常の更新時刻比較より優先して確定する。サーバーの予定回ID・記録内容を維持しつつ削除済み状態の`syncVersion`を進め、他端末へPullで反映する。通常PaymentのLWW規則は変更しない。ルール停止・変更も作成済みの履歴へ遡及しない。Group削除時は新しいルールの紐付けを解除し、Payment Method/Categoryアーカイブ時は参照を保持する。明示的`local-only`では自動記録しない（手動記録は可能）。
 
 - **シークレット支払いは表示上のプライバシー機能であり、暗号化・認可・アクセス制御ではない。** 同じ端末のIndexedDB、同期先PostgreSQL、Outbox、JSONバックアップにデータは保存され、ブラウザやデータベースへアクセスできる者から隠すことはできない。CSVでは初期状態で除外し、明示的なオプションを選んだときだけ含める。履歴の「シークレットを表示」はその画面内の一時状態であり、ページを開き直したり戻る/進む/再読込したりするとOFFに戻す。
 - 履歴・検索・ホーム最近の支払い・Group詳細の一覧は未削除かつシークレットではないPaymentを通常表示する。一方、履歴の月次合計・件数・グループ別・カテゴリ別・支払い方法別内訳とGroup詳細の合計・件数は未削除の**シークレットを含む全件**を使い、表示件数との違いや集計値からシークレットの存在を推測できることを画面上に明示する。履歴一括選択・編集対象は実際に表示中のPayment IDだけに限定する。
@@ -50,7 +54,7 @@
 - 並び替えは現在の利用中の支払い方法を一括して並べ直し、アーカイブを含む全方法の`sortOrder`を連番に正規化する。更新対象とOutboxは単一IndexedDB transactionでコミットする。支払い方法ごとに`updatedAt`を既存値より単調増加させることで同一端末での高速操作が同時刻扱いになることを避ける。端末間同期は従来のEntity単位LWWであり、**複数端末が同時に異なる並べ替えをしたときは操作全体の原子性は保証しない**。重複順序の表示は`sortOrder`→`createdAt`→`id`で決定する。
 - 履歴の検索はIndexedDBから取得したローカルデータをクライアント側の純粋な絞り込み関数で処理し、論理削除済みを除外する。名目の部分一致、金額範囲、支払日範囲、グループ、カテゴリ、支払い方法を組み合わせられ、グループなし・未分類とアーカイブ済みカテゴリ/支払い方法も選択できる。既存のローカル/リモート変更イベントで履歴を再取得するため、検索条件を保ったまま結果も更新される。
 - 支払い集計は検索とは独立した期間（今月、前月、任意期間）でIndexedDBの現在状態から計算する。合計額、件数と、グループ別・カテゴリ別・支払い方法別の内訳を表示し、グループなし・未分類とアーカイブ済みカテゴリ/支払い方法を独立した行として保持する。履歴ページがローカル/リモート変更を購読しているため、同期後も集計を再計算する。
-- Exportは設定画面でIndexedDBの現在状態から未削除Paymentのスナップショットを作り、通信せずにブラウザのダウンロードを開始する。CSVはUTF-8 BOM付きで全セルを引用し、カンマ・改行・ダブルクォートを含む名目を壊さない。JSONは`schemaVersion: 2`とID、日時、表示用のGroup・Category・Payment Method名・独立したCategoryカタログを含む。Paymentが0件でもCategory等の設定をバックアップできる。Exportは読み取りだけで、EntityやOutboxを変更しない。
+- Exportは設定画面でIndexedDBの現在状態からスナップショットを作り、通信せずにブラウザのダウンロードを開始する。CSVはUTF-8 BOM付きで全セルを引用し、カンマ・改行・ダブルクォートを含む名目を壊さない。JSONは`schemaVersion: 3`とID、日時、表示用のGroup・Category・Payment Method名、独立したCategory/RecurringPaymentカタログを含む。定期Paymentは削除済みも証跡としてJSONに保持し、CSVは削除済み全件を除外する。Exportは読み取りだけで、EntityやOutboxを変更しない。
 - JSON Importはファイル選択後にschemaVersion、必須フィールド、ID、金額、日時、Group・Category・Payment Method参照をランタイム検証し、件数プレビューと明示的な確認操作を要求する。同じIDは`updatedAt`が新しいデータだけを採用し、論理削除も通常更新と同じLWW対象にする。採用したEntityとOutboxは同一IndexedDB readwrite transactionで保存し、途中失敗時に部分適用を残さない。取り込んだローカル変更は既存の同期イベント経由で認証済み同期の対象になる。旧`schemaVersion: 1`（Entity配列を持たない初期形式も含む）を取り込み、Categoryは未分類として正規化する。旧形式の表示名が不足・衝突するデータは参照切れを残さないため拒否する。
 - 検索の金額条件は入力文字列をそのまま検証し、指数表記などの不正値を別の数値へ変換しない。任意期間が未入力または逆順の間は集計値を有効な値として表示せず、今月・前月の基準日はページ滞在中も定期的に更新する。CSVの自由入力文字列が`=`, `+`, `-`, `@`で始まる場合は、通常の引用処理を維持したままアポストロフィを付けて表計算ソフトの数式評価を防ぐ。
 - 認証方式は既定`AUTH_MODE=auto`で従来のAuth.js + Google OAuth（または認証設定不足時のLocal Only）を維持する。明示`google`は設定不備時に起動を拒否し、`local-only`はサーバー同期を無効にする。Google OAuthの`users.id`はAuth.js/Drizzleが生成するUUIDで、Googleのstable subjectは`accounts.provider`と`accounts.provider_account_id`の組み合わせで保持する。

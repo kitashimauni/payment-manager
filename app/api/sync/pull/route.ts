@@ -2,7 +2,7 @@ import { and, asc, eq, gt } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { resolveSyncPrincipal } from "@/server/sync/principal";
 import { db } from "@/server/db/client";
-import { categories, groups, payments, paymentMethods, userSettings, users } from "@/server/db/schema";
+import { categories, groups, payments, paymentMethods, recurringPayments, userSettings, users } from "@/server/db/schema";
 import {
   compareSyncPositions,
   decodeCursor,
@@ -80,6 +80,34 @@ function categoryRecord(row: typeof categories.$inferSelect): PullRecord {
   };
 }
 
+function recurringRecord(row: typeof recurringPayments.$inferSelect): PullRecord {
+  return {
+    kind: "recurringPayments",
+    id: row.id,
+    syncVersion: row.syncVersion,
+    change: {
+      type: row.deletedAt ? "RECURRING_DELETE" : "RECURRING_UPSERT",
+      entityId: row.id,
+      payload: {
+        id: row.id,
+        name: row.name,
+        amount: row.amount,
+        amountType: row.amountType,
+        paymentMethodId: row.paymentMethodId,
+        groupId: row.groupId,
+        categoryId: row.categoryId,
+        startDate: row.startDate,
+        endDate: row.endDate,
+        frequency: row.frequency,
+        isActive: row.isActive,
+        createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+        deletedAt: row.deletedAt?.toISOString() ?? null,
+      },
+    },
+  };
+}
+
 function paymentRecord(row: typeof payments.$inferSelect): PullRecord {
   return {
     kind: "payments",
@@ -96,6 +124,8 @@ function paymentRecord(row: typeof payments.$inferSelect): PullRecord {
         isSecret: row.isSecret,
         groupId: row.groupId,
         categoryId: row.categoryId,
+        recurringPaymentId: row.recurringPaymentId,
+        recurringOccurrenceDate: row.recurringOccurrenceDate,
         paidAt: row.paidAt.toISOString(),
         createdAt: row.createdAt.toISOString(),
         updatedAt: row.updatedAt.toISOString(),
@@ -170,6 +200,12 @@ export async function GET(request: Request) {
         .where(syncVersion === null ? eq(paymentMethods.userId, userId) : and(eq(paymentMethods.userId, userId), gt(paymentMethods.syncVersion, syncVersion)))
         .orderBy(asc(paymentMethods.syncVersion))
         .limit(limit);
+      const recurringRows = await transaction
+        .select()
+        .from(recurringPayments)
+        .where(syncVersion === null ? eq(recurringPayments.userId, userId) : and(eq(recurringPayments.userId, userId), gt(recurringPayments.syncVersion, syncVersion)))
+        .orderBy(asc(recurringPayments.syncVersion))
+        .limit(limit);
       const paymentRows = await transaction
         .select()
         .from(payments)
@@ -187,6 +223,7 @@ export async function GET(request: Request) {
         ...groupRows.map(groupRecord),
         ...categoryRows.map(categoryRecord),
         ...paymentMethodRows.map(paymentMethodRecord),
+        ...recurringRows.map(recurringRecord),
         ...paymentRows.map(paymentRecord),
         ...settingsRows.map(settingsRecord),
       ];

@@ -7,6 +7,8 @@ export function createPayment({
   title,
   currentGroupId,
   categoryId = null,
+  recurringPaymentId = null,
+  recurringOccurrenceDate = null,
   isSecret = false,
   timestamp,
 }: {
@@ -16,6 +18,8 @@ export function createPayment({
   title: string;
   currentGroupId: string | null | undefined;
   categoryId?: string | null;
+  recurringPaymentId?: string | null;
+  recurringOccurrenceDate?: string | null;
   isSecret?: boolean;
   timestamp: string;
 }): Payment {
@@ -26,6 +30,8 @@ export function createPayment({
     title: title.trim() || null,
     groupId: currentGroupId ?? null,
     categoryId,
+    recurringPaymentId,
+    recurringOccurrenceDate,
     isSecret,
     paidAt: timestamp,
     createdAt: timestamp,
@@ -36,5 +42,11 @@ export function createPayment({
 
 /** Pre-feature IndexedDB records and older sync/backup payloads omit the flag. */
 export function normalizePayment(payment: SyncPaymentPayload): Payment {
-  return { ...payment, isSecret: payment.isSecret === true, categoryId: payment.categoryId ?? null };
+  return {
+    ...payment,
+    isSecret: payment.isSecret === true,
+    categoryId: payment.categoryId ?? null,
+    ...(payment.recurringPaymentId === undefined ? {} : { recurringPaymentId: payment.recurringPaymentId }),
+    ...(payment.recurringOccurrenceDate === undefined ? {} : { recurringOccurrenceDate: payment.recurringOccurrenceDate }),
+  };
 }

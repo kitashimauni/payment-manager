@@ -6,10 +6,10 @@ Object.defineProperty(windowMock, "indexedDB", { value: globalThis.indexedDB });
 Object.defineProperty(globalThis, "window", { value: windowMock, configurable: true });
 Object.defineProperty(globalThis, "navigator", { value: { onLine: true }, configurable: true });
 
-import { getCategory, getGroup, getPayment, getSettings, importPaymentBackup, listCategories, listGroups, listOutbox, listPaymentMethods, listPayments, savePayment, subscribeToLocalDataChanges } from "../src/lib/db";
+import { getCategory, getGroup, getPayment, getRecurringPayment, getSettings, importPaymentBackup, listCategories, listGroups, listOutbox, listPaymentMethods, listPayments, savePayment, subscribeToLocalDataChanges } from "../src/lib/db";
 import type { PaymentExportData } from "../src/lib/payment-export";
 import { parsePaymentBackup } from "../src/lib/payment-import";
-import type { Category, Group, Payment, PaymentMethod, UserSettings } from "../src/lib/types";
+import type { Category, Group, Payment, PaymentMethod, RecurringPayment, UserSettings } from "../src/lib/types";
 
 const databaseName = "payment-manager-local";
 const timestamp = "2026-09-09T12:00:00.000Z";
@@ -49,6 +49,13 @@ const settings: UserSettings = {
   updatedAt: timestamp,
 };
 
+const recurring: RecurringPayment = {
+  id: "import-recurring-rent", name: "家賃", amount: 50000, amountType: "fixed",
+  paymentMethodId: paymentMethod.id, groupId: group.id, categoryId: category.id,
+  startDate: "2026-01-31", endDate: null, frequency: "monthly", isActive: false,
+  createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+};
+
 function payment(id: string, overrides: Partial<Payment> = {}): Payment {
   return {
     id,
@@ -57,6 +64,8 @@ function payment(id: string, overrides: Partial<Payment> = {}): Payment {
     title: "取込テスト",
     groupId: group.id,
     categoryId: category.id,
+    recurringPaymentId: null,
+    recurringOccurrenceDate: null,
     paidAt: timestamp,
     createdAt: timestamp,
     updatedAt: timestamp,
@@ -68,11 +77,12 @@ function payment(id: string, overrides: Partial<Payment> = {}): Payment {
 
 function backup(overrides: Partial<PaymentExportData> = {}): PaymentExportData {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     exportedAt: "2026-09-09T15:00:00.000Z",
     payments: [{ ...payment("import-payment"), groupName: group.name, paymentMethodName: paymentMethod.name, categoryName: category.name }],
     groups: [group],
     categories: [category],
+    recurringPayments: [],
     paymentMethods: [paymentMethod],
     settings,
     ...overrides,
@@ -103,7 +113,7 @@ describe("payment backup import", () => {
     const parsed = parsePaymentBackup(backup());
     expect(parsed).toEqual({ ok: true, data: backup() });
 
-    expect(parsePaymentBackup({ ...backup(), schemaVersion: 3 }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...backup(), schemaVersion: 4 }).ok).toBe(false);
     expect(parsePaymentBackup({ ...backup(), payments: [{ ...backup().payments[0], amount: 1e3 }] }).ok).toBe(true);
     expect(parsePaymentBackup({ ...backup(), payments: [{ ...backup().payments[0], amount: "1280" }] }).ok).toBe(false);
     expect(parsePaymentBackup({ ...backup(), payments: [{ ...backup().payments[0], groupId: "missing-group" }] }).ok).toBe(false);
@@ -116,7 +126,7 @@ describe("payment backup import", () => {
     expect(parsePaymentBackup({ ...backup(), payments: [{ ...backup().payments[0], isSecret: "true" }] }).ok).toBe(false);
   });
 
-  it("migrates a complete schemaVersion 1 backup without categories to uncategorized schemaVersion 2", () => {
+  it("migrates a complete schemaVersion 1 backup without categories to uncategorized schemaVersion 3", () => {
     const old = backup();
     const { categories: _oldCategories, ...withoutCategories } = old;
     const { categoryId: _categoryId, categoryName: _categoryName, ...oldPayment } = old.payments[0];
@@ -124,7 +134,7 @@ describe("payment backup import", () => {
 
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) throw new Error(parsed.error);
-    expect(parsed.data).toMatchObject({ schemaVersion: 2, categories: [], payments: [{ categoryId: null, categoryName: null }] });
+    expect(parsed.data).toMatchObject({ schemaVersion: 3, categories: [], recurringPayments: [], payments: [{ categoryId: null, categoryName: null, recurringPaymentId: null, recurringOccurrenceDate: null }] });
   });
 
   it("keeps an archived category in a schemaVersion 2 snapshot and rejects malformed category fields", () => {
@@ -137,6 +147,43 @@ describe("payment backup import", () => {
     expect(parsePaymentBackup({ ...backup(), categories: undefined }).ok).toBe(false);
   });
 
+  it("upgrades schemaVersion 2 backups without recurring fields to empty rules", () => {
+    const { recurringPayments: _rules, ...previous } = backup();
+    const { recurringPaymentId: _ruleId, recurringOccurrenceDate: _occurrenceDate, ...oldPayment } = previous.payments[0];
+    const parsed = parsePaymentBackup({ ...previous, schemaVersion: 2, payments: [oldPayment] });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.data).toMatchObject({
+      schemaVersion: 3,
+      recurringPayments: [],
+      payments: [{ recurringPaymentId: null, recurringOccurrenceDate: null }],
+    });
+  });
+
+  it("validates recurring rules, references and unique occurrence identities", () => {
+    const scheduled = { ...payment("import-recurring-payment"), recurringPaymentId: recurring.id, recurringOccurrenceDate: "2026-01-31" };
+    const valid = backup({
+      recurringPayments: [recurring],
+      payments: [{ ...scheduled, groupName: group.name, paymentMethodName: paymentMethod.name, categoryName: category.name }],
+    });
+    const parsed = parsePaymentBackup(valid);
+    expect(parsed).toEqual({ ok: true, data: valid });
+
+    expect(parsePaymentBackup({ ...valid, recurringPayments: undefined }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...valid, recurringPayments: [recurring, recurring] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, amount: null }] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, amountType: "variable", amount: null }] }).ok).toBe(true);
+    expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, frequency: "daily" }] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, paymentMethodId: "unknown-method" }] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, groupId: "unknown-group" }] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, categoryId: "unknown-category" }] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, startDate: "2026-02-30" }] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, endDate: "2025-12-31" }] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...valid, payments: [{ ...valid.payments[0], recurringOccurrenceDate: null }] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...valid, payments: [{ ...valid.payments[0], recurringPaymentId: "unknown-rule" }] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...valid, payments: [valid.payments[0], { ...valid.payments[0], id: "duplicate-occurrence" }] }).ok).toBe(false);
+  });
+
   it("migrates the legacy v1 payment-only snapshot with restorable references", async () => {
     const legacy = legacyBackup({ id: "legacy-payment", groupId: "legacy-group", paymentMethodId: "legacy-method" });
     const parsed = parsePaymentBackup(legacy);
@@ -144,9 +191,10 @@ describe("payment backup import", () => {
     expect(parsed).toEqual({
       ok: true,
       data: expect.objectContaining({
-        schemaVersion: 2,
+        schemaVersion: 3,
         categories: [],
-        payments: [expect.objectContaining({ categoryId: null, categoryName: null })],
+        recurringPayments: [],
+        payments: [expect.objectContaining({ categoryId: null, categoryName: null, recurringPaymentId: null, recurringOccurrenceDate: null })],
         groups: [expect.objectContaining({ id: "legacy-group", name: group.name, status: "active" })],
         paymentMethods: [expect.objectContaining({ id: "legacy-method", name: paymentMethod.name, isActive: true })],
         settings: null,
@@ -243,5 +291,31 @@ describe("payment backup import", () => {
     expect(await getPayment(imported.id)).toBeUndefined();
     expect(await getGroup(rollbackGroup.id)).toBeUndefined();
     expect((await listOutbox()).some((entry) => entry.entityId === imported.id)).toBe(false);
+  });
+
+  it("imports archived rules and deleted recurring-payment tombstones", async () => {
+    const isolatedGroup = { ...group, id: "recurring-import-group" };
+    const isolatedCategory = { ...category, id: "recurring-import-category" };
+    const isolatedMethod = { ...paymentMethod, id: "recurring-import-method" };
+    const isolatedRule = { ...recurring, paymentMethodId: isolatedMethod.id, groupId: isolatedGroup.id, categoryId: isolatedCategory.id };
+    const tombstone = { ...payment("recurring:import-recurring-rent:2026-01-31"),
+      groupId: isolatedGroup.id, categoryId: isolatedCategory.id, paymentMethodId: isolatedMethod.id,
+      recurringPaymentId: isolatedRule.id, recurringOccurrenceDate: "2026-01-31",
+      deletedAt: "2026-02-01T12:00:00.000Z", updatedAt: "2026-02-01T12:00:00.000Z" };
+    const result = await importPaymentBackup(backup({
+      groups: [isolatedGroup], categories: [isolatedCategory], paymentMethods: [isolatedMethod], recurringPayments: [isolatedRule],
+      payments: [{ ...tombstone, groupName: isolatedGroup.name, categoryName: isolatedCategory.name, paymentMethodName: isolatedMethod.name }],
+      settings: null,
+    }));
+    expect(result.applied).toBeGreaterThanOrEqual(2);
+    expect(await getRecurringPayment(isolatedRule.id)).toMatchObject({ amountType: "fixed", isActive: false, frequency: "monthly" });
+    expect(await getPayment(tombstone.id)).toMatchObject({
+      recurringPaymentId: isolatedRule.id,
+      recurringOccurrenceDate: "2026-01-31",
+      deletedAt: tombstone.deletedAt,
+    });
+    expect(await listPayments()).not.toContainEqual(expect.objectContaining({ id: tombstone.id }));
+    expect((await listOutbox()).some((entry) => entry.type === "RECURRING_UPSERT" && entry.entityId === isolatedRule.id)).toBe(true);
+    expect((await listOutbox()).some((entry) => entry.type === "PAYMENT_DELETE" && entry.entityId === tombstone.id)).toBe(true);
   });
 });

@@ -24,6 +24,18 @@ COPY src/server/db/schema.ts ./src/server/db/schema.ts
 COPY scripts/bootstrap-single-user.mjs ./scripts/bootstrap-single-user.mjs
 CMD ["pnpm", "db:migrate"]
 
+# Independent DB worker. Node 26 can strip types from the small, dependency-
+# free recurrence calculation module directly; Next.js is not required here.
+FROM deps AS scheduler
+
+COPY src/lib/recurring.ts ./src/lib/recurring.ts
+COPY src/lib/types.ts ./src/lib/types.ts
+COPY src/server/recurring ./src/server/recurring
+COPY scripts/run-recurring-scheduler.mjs ./scripts/run-recurring-scheduler.mjs
+ENV NODE_ENV=production
+USER node
+CMD ["node", "scripts/run-recurring-scheduler.mjs"]
+
 FROM node:26.13.1-bookworm-slim AS runner
 
 WORKDIR /app

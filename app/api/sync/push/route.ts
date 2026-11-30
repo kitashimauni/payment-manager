@@ -8,6 +8,7 @@ import {
   groups,
   payments,
   paymentMethods,
+  recurringPayments,
   userSettings,
   users,
 } from "@/server/db/schema";
@@ -19,6 +20,7 @@ import {
   type PaymentMethodPushPayload,
   type PaymentPushPayload,
   type PushOperation,
+  type RecurrencePushPayload,
   type SettingsPushPayload,
 } from "@/server/sync/push";
 import type { PullChange } from "@/server/sync/pull";
@@ -68,6 +70,29 @@ function categoryChange(row: typeof categories.$inferSelect): PullChange {
   };
 }
 
+function recurringChange(row: typeof recurringPayments.$inferSelect): PullChange {
+  return {
+    type: row.deletedAt ? "RECURRING_DELETE" : "RECURRING_UPSERT",
+    entityId: row.id,
+    payload: {
+      id: row.id,
+      name: row.name,
+      amount: row.amount,
+      amountType: row.amountType,
+      paymentMethodId: row.paymentMethodId,
+      groupId: row.groupId,
+      categoryId: row.categoryId,
+      startDate: row.startDate,
+      endDate: row.endDate,
+      frequency: row.frequency,
+      isActive: row.isActive,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+      deletedAt: row.deletedAt?.toISOString() ?? null,
+    },
+  };
+}
+
 function paymentMethodChange(row: typeof paymentMethods.$inferSelect): PullChange {
   return {
     type: "PAYMENT_METHOD_UPSERT",
@@ -96,6 +121,8 @@ function paymentChange(row: typeof payments.$inferSelect): PullChange {
       isSecret: row.isSecret,
       groupId: row.groupId,
       categoryId: row.categoryId,
+      recurringPaymentId: row.recurringPaymentId,
+      recurringOccurrenceDate: row.recurringOccurrenceDate,
       paidAt: row.paidAt.toISOString(),
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
@@ -124,6 +151,8 @@ function orderedOperations(operations: PushOperation[]) {
     "CATEGORY_UPSERT",
     "CATEGORY_DELETE",
     "PAYMENT_METHOD_UPSERT",
+    "RECURRING_UPSERT",
+    "RECURRING_DELETE",
     "PAYMENT_UPSERT",
     "PAYMENT_DELETE",
     "SETTINGS_UPSERT",
@@ -188,6 +217,15 @@ export async function POST(request: Request) {
           .where(and(eq(categories.userId, userId), eq(categories.id, categoryId)))
           .limit(1);
         if (!category) throw new PushRejectedError("category is not owned by the authenticated user");
+      };
+
+      const assertRecurringOwned = async (recurringId: string) => {
+        const [rule] = await transaction
+          .select({ id: recurringPayments.id })
+          .from(recurringPayments)
+          .where(and(eq(recurringPayments.userId, userId), eq(recurringPayments.id, recurringId)))
+          .limit(1);
+        if (!rule) throw new PushRejectedError("recurring rule is not owned by the authenticated user");
       };
 
       const assertPaymentMethodOwned = async (paymentMethodId: string) => {
@@ -332,10 +370,112 @@ export async function POST(request: Request) {
         }
       };
 
+      const saveRecurring = async (payload: RecurrencePushPayload) => {
+        await assertPaymentMethodOwned(payload.paymentMethodId);
+        if (payload.groupId !== null) await assertGroupOwned(payload.groupId);
+        if (payload.categoryId !== null) await assertCategoryOwned(payload.categoryId);
+        const saved = await transaction
+          .insert(recurringPayments)
+          .values({
+            id: payload.id,
+            userId,
+            name: payload.name,
+            amount: payload.amount,
+            amountType: payload.amountType,
+            paymentMethodId: payload.paymentMethodId,
+            groupId: payload.groupId,
+            categoryId: payload.categoryId,
+            startDate: payload.startDate,
+            endDate: payload.endDate,
+            frequency: payload.frequency,
+            isActive: payload.isActive,
+            createdAt: date(payload.createdAt),
+            updatedAt: date(payload.updatedAt),
+            deletedAt: payload.deletedAt === null ? null : date(payload.deletedAt),
+          })
+          .onConflictDoUpdate({
+            target: [recurringPayments.userId, recurringPayments.id],
+            where: sql`${recurringPayments.updatedAt} <= excluded.updated_at`,
+            set: {
+              name: payload.name,
+              amount: payload.amount,
+              amountType: payload.amountType,
+              paymentMethodId: payload.paymentMethodId,
+              groupId: payload.groupId,
+              categoryId: payload.categoryId,
+              startDate: payload.startDate,
+              endDate: payload.endDate,
+              frequency: payload.frequency,
+              isActive: payload.isActive,
+              updatedAt: date(payload.updatedAt),
+              deletedAt: payload.deletedAt === null ? null : date(payload.deletedAt),
+              syncVersion: nextSyncVersion(),
+            },
+          })
+          .returning({ id: recurringPayments.id });
+        if (saved.length === 0) {
+          const [current] = await transaction
+            .select()
+            .from(recurringPayments)
+            .where(and(eq(recurringPayments.userId, userId), eq(recurringPayments.id, payload.id)))
+            .limit(1);
+          if (!current) throw new Error("recurring rule conflict row disappeared");
+          staleChanges.push(recurringChange(current));
+        }
+      };
+
       const savePayment = async (payload: PaymentPushPayload) => {
         await assertPaymentMethodOwned(payload.paymentMethodId);
         if (payload.groupId !== null) await assertGroupOwned(payload.groupId);
         if (payload.categoryId !== null && payload.categoryId !== undefined) await assertCategoryOwned(payload.categoryId);
+        if (payload.recurringPaymentId) await assertRecurringOwned(payload.recurringPaymentId);
+
+        // The occurrence identity must survive user edits and logical deletes.
+        // Clearing it would allow the scheduler to register the same charge again.
+        const [existing] = await transaction.select().from(payments)
+          .where(and(eq(payments.userId, userId), eq(payments.id, payload.id))).limit(1);
+        if (existing?.recurringPaymentId && payload.recurringPaymentId !== undefined &&
+          (existing.recurringPaymentId !== payload.recurringPaymentId ||
+           existing.recurringOccurrenceDate !== payload.recurringOccurrenceDate)) {
+          throw new PushRejectedError("recurring occurrence identity cannot be changed after recording");
+        }
+        if (existing?.recurringPaymentId && existing.deletedAt && payload.deletedAt === null) {
+          // A deleted occurrence is a permanent tombstone: a late offline
+          // upsert must not revive it and let it count twice.
+          staleChanges.push(paymentChange(existing));
+          return;
+        }
+        if (existing?.recurringPaymentId && payload.deletedAt !== null) {
+          // Deleting a scheduled occurrence is final even when its offline
+          // timestamp predates a Payment created by the server scheduler.
+          // Preserve the server's recorded details and occurrence identity;
+          // only advance the tombstone and its sync version. Keep updatedAt
+          // monotonic so legacy LWW clients also observe the deletion.
+          const tombstone = existing.deletedAt ? existing : (await transaction
+            .update(payments)
+            .set({
+              deletedAt: date(payload.deletedAt),
+              // This transaction holds the same per-user advisory lock as
+              // the scheduler, so the row read above cannot change here.
+              updatedAt: new Date(Math.max(existing.updatedAt.getTime(), Date.parse(payload.updatedAt), Date.now())),
+              syncVersion: nextSyncVersion(),
+            })
+            .where(and(eq(payments.userId, userId), eq(payments.id, payload.id)))
+            .returning())[0];
+          if (!tombstone) throw new Error("recurring payment tombstone row disappeared");
+
+          // The same batch may contain an older offline UPSERT before its
+          // DELETE. Never report the scheduler's previously active snapshot
+          // as a conflict after the delete has won.
+          for (let index = staleChanges.length - 1; index >= 0; index -= 1) {
+            const change = staleChanges[index];
+            if ((change.type === "PAYMENT_UPSERT" || change.type === "PAYMENT_DELETE") && change.entityId === payload.id) {
+              staleChanges.splice(index, 1);
+            }
+          }
+          staleChanges.push(paymentChange(tombstone));
+          return;
+        }
 
         const saved = await transaction
           .insert(payments)
@@ -348,6 +488,8 @@ export async function POST(request: Request) {
             isSecret: payload.isSecret ?? false,
             groupId: payload.groupId,
             categoryId: payload.categoryId ?? null,
+            recurringPaymentId: payload.recurringPaymentId ?? null,
+            recurringOccurrenceDate: payload.recurringOccurrenceDate ?? null,
             paidAt: date(payload.paidAt),
             createdAt: date(payload.createdAt),
             updatedAt: date(payload.updatedAt),
@@ -367,6 +509,10 @@ export async function POST(request: Request) {
               // Updates from pre-category clients must not erase the existing
               // assignment just because their payload omitted the field.
               ...(payload.categoryId === undefined ? {} : { categoryId: payload.categoryId }),
+              ...(payload.recurringPaymentId === undefined ? {} : {
+                recurringPaymentId: payload.recurringPaymentId,
+                recurringOccurrenceDate: payload.recurringOccurrenceDate,
+              }),
               paidAt: date(payload.paidAt),
               updatedAt: date(payload.updatedAt),
               deletedAt: payload.deletedAt === null ? null : date(payload.deletedAt),
@@ -431,6 +577,10 @@ export async function POST(request: Request) {
             break;
           case "PAYMENT_METHOD_UPSERT":
             await savePaymentMethod(operation.payload);
+            break;
+          case "RECURRING_UPSERT":
+          case "RECURRING_DELETE":
+            await saveRecurring(operation.payload);
             break;
           case "PAYMENT_UPSERT":
           case "PAYMENT_DELETE":

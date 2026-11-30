@@ -1,0 +1,108 @@
+import "fake-indexeddb/auto";
+import { afterAll, describe, expect, it } from "vitest";
+
+const windowMock = new EventTarget();
+Object.defineProperty(windowMock, "indexedDB", { value: globalThis.indexedDB });
+Object.defineProperty(globalThis, "window", { value: windowMock, configurable: true });
+
+import {
+  applyRemoteChanges, getPayment, getRecurringPayment, getSyncState,
+  listOutbox, listPayments, listRecurringPayments, removeGroup, removePayment,
+  removeRecurringPayment, saveGroup, savePayment, saveRecurringPayment,
+} from "../src/lib/db";
+import { createPayment } from "../src/lib/payment";
+import { recurringPaymentId } from "../src/lib/recurring";
+import type { RecurringPayment } from "../src/lib/types";
+
+const timestamp = "2026-11-29T00:00:00.000Z";
+const rule: RecurringPayment = {
+  id: "recurring-local-test", name: "定期家賃", amount: 90000, amountType: "fixed",
+  paymentMethodId: "default-method-0", groupId: null, categoryId: "fixed-category",
+  startDate: "2026-01-31", endDate: null, frequency: "monthly", isActive: true,
+  createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+};
+
+describe("recurring IndexedDB / outbox / server pull", () => {
+  afterAll(async () => {
+    await new Promise<void>((resolve) => {
+      const request = indexedDB.deleteDatabase("payment-manager-local");
+      request.onsuccess = () => resolve();
+      request.onerror = () => resolve();
+      request.onblocked = () => resolve();
+    });
+  });
+
+  it("stores rules atomically with outbox and keeps archived/deleted rules", async () => {
+    await saveRecurringPayment(rule);
+    expect(await listRecurringPayments()).toContainEqual(rule);
+    expect((await listOutbox()).some((entry) => entry.type === "RECURRING_UPSERT" && entry.entityId === rule.id)).toBe(true);
+
+    await saveRecurringPayment({ ...rule, isActive: false, updatedAt: "2026-11-29T00:00:01.000Z" });
+    expect(await listRecurringPayments()).toEqual([]);
+    expect(await listRecurringPayments(true)).toHaveLength(1);
+
+    await removeRecurringPayment(rule.id);
+    expect(await getRecurringPayment(rule.id)).toMatchObject({ isActive: false, deletedAt: expect.any(String) });
+    expect((await listOutbox()).some((entry) => entry.type === "RECURRING_DELETE" && entry.entityId === rule.id)).toBe(true);
+  });
+
+  it("keeps every processed occurrence tombstone to avoid replay after deletion", async () => {
+    const id = recurringPaymentId(rule.id, "2026-01-31");
+    const original = createPayment({
+      id, amount: 90000, paymentMethodId: rule.paymentMethodId, currentGroupId: null,
+      categoryId: rule.categoryId, recurringPaymentId: rule.id, recurringOccurrenceDate: "2026-01-31",
+      title: rule.name, timestamp,
+    });
+    await savePayment(original);
+    await removePayment(id);
+    expect(await listPayments()).toHaveLength(0);
+    expect(await listPayments(true)).toContainEqual(expect.objectContaining({ id, deletedAt: expect.any(String) }));
+    await expect(savePayment({ ...original, updatedAt: "2026-11-30T00:00:00.000Z" })).rejects.toThrow("すでに記録済み");
+    expect(await getPayment(id)).toMatchObject({ deletedAt: expect.any(String) });
+  });
+
+  it("unlinks group deletion from future rules while keeping historical Payments", async () => {
+    const group = { id: "recurring-group", name: "旅行", status: "active" as const, createdAt: timestamp, updatedAt: timestamp, deletedAt: null };
+    await saveGroup(group);
+    const future = { ...rule, id: "future-rule", groupId: group.id, updatedAt: "2026-11-30T00:00:00.000Z" };
+    await saveRecurringPayment(future);
+    await removeGroup(group.id);
+    expect(await getRecurringPayment(future.id)).toMatchObject({ groupId: null });
+    expect((await listOutbox()).some((entry) => entry.type === "RECURRING_UPSERT" && entry.entityId === future.id && (entry.payload as RecurringPayment).groupId === null)).toBe(true);
+  });
+
+  it("applies authoritative server-generated payments and updated recurring rules from Pull", async () => {
+    const payment = createPayment({
+      id: recurringPaymentId(rule.id, "2026-02-28"), amount: 90000, paymentMethodId: rule.paymentMethodId,
+      currentGroupId: null, categoryId: rule.categoryId, recurringPaymentId: rule.id, recurringOccurrenceDate: "2026-02-28",
+      title: rule.name, timestamp: "2026-02-28T00:00:00.000Z",
+    });
+    await applyRemoteChanges([
+      { type: "RECURRING_UPSERT", entityId: "pulled-rule", payload: { ...rule, id: "pulled-rule" } },
+      { type: "PAYMENT_UPSERT", entityId: payment.id, payload: payment },
+    ], "opaque-cursor", await getSyncState());
+    expect(await getRecurringPayment("pulled-rule")).toMatchObject({ name: rule.name });
+    expect(await getPayment(payment.id)).toMatchObject({ recurringPaymentId: rule.id, recurringOccurrenceDate: "2026-02-28" });
+    expect((await listOutbox()).some((entry) => entry.entityId === payment.id)).toBe(false);
+  });
+
+  it("never revives a recurring tombstone and accepts authoritative deletions despite newer offline edits", async () => {
+    const id = recurringPaymentId(rule.id, "2026-03-31");
+    const payment = createPayment({
+      id, amount: 90000, paymentMethodId: rule.paymentMethodId, currentGroupId: null,
+      categoryId: rule.categoryId, recurringPaymentId: rule.id, recurringOccurrenceDate: "2026-03-31",
+      title: rule.name, timestamp,
+    });
+    await savePayment(payment);
+    await applyRemoteChanges([{
+      type: "PAYMENT_DELETE", entityId: id,
+      payload: { ...payment, deletedAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" },
+    }], "server-delete", await getSyncState());
+    expect(await getPayment(id)).toMatchObject({ deletedAt: expect.any(String) });
+    await applyRemoteChanges([{
+      type: "PAYMENT_UPSERT", entityId: id,
+      payload: { ...payment, updatedAt: "2026-12-31T00:00:00.000Z" },
+    }], "old-replay", await getSyncState());
+    expect(await getPayment(id)).toMatchObject({ deletedAt: expect.any(String) });
+  });
+});
