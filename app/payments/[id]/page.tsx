@@ -11,6 +11,9 @@ import { warmOfflineRoutes } from "@/lib/pwa";
 
 export default function PaymentDetailPage() {
   const params = useParams<{ id: string }>();
+  // Composite recurring-payment IDs include reserved URL characters. Resolve
+  // the original IndexedDB key even when the router retains URL escaping.
+  const paymentId = decodeURIComponent(params.id);
   const router = useRouter();
   const [payment, setPayment] = useState<Payment | null>(null);
   const [methods, setMethods] = useState<PaymentMethod[]>([]);
@@ -39,7 +42,7 @@ export default function PaymentDetailPage() {
 
   async function refresh() {
     await seedDefaultData();
-    const [nextPayment, nextMethods, nextGroups, nextCategories] = await Promise.all([getPayment(params.id), listPaymentMethods(true), listGroups(), listCategories(true)]);
+    const [nextPayment, nextMethods, nextGroups, nextCategories] = await Promise.all([getPayment(paymentId), listPaymentMethods(true), listGroups(), listCategories(true)]);
     if (nextPayment && !nextPayment.deletedAt) {
       setPayment(nextPayment);
       setAmount(String(nextPayment.amount));
@@ -67,11 +70,11 @@ export default function PaymentDetailPage() {
   }
 
   useEffect(() => {
-    void warmOfflineRoutes([`/payments/${params.id}`]);
+    void warmOfflineRoutes([`/payments/${encodeURIComponent(paymentId)}`]);
     void refresh();
     return subscribeToLocalDataChanges((change: LocalDataChange) => {
       if (change.kind === "payments") {
-        if (change.entityId !== params.id) return;
+        if (change.entityId !== paymentId) return;
         if (change.source === "remote" && formDirtyRef.current) {
           setToast("サーバー側でこの支払いが変更されました。入力内容を確認して保存してください。");
           return;
@@ -83,7 +86,7 @@ export default function PaymentDetailPage() {
         void refreshReferences();
       }
     });
-  }, [params.id]);
+  }, [paymentId]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
