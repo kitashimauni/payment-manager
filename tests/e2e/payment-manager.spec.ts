@@ -105,6 +105,44 @@ test("formats amounts while keeping caret edits and saved values numeric", async
   await expect(page.locator(".payment-row").filter({ hasText: "E2E金額フォーマット" })).toContainText("￥12,345,678");
 });
 
+test("keeps long amounts fully visible in the top input on narrow and wide screens", async ({ page }) => {
+  await openHome(page);
+  const amountInput = page.getByLabel("金額", { exact: true });
+
+  for (const width of [320, 390, 768, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    await amountInput.fill("123456789012345");
+    await expect(amountInput).toHaveValue("123,456,789,012,345");
+
+    // An input's scrollWidth does not reflect its internal text overflow,
+    // so measure the actual rendered glyph width with matching font styles.
+    await expect.poll(() => amountInput.evaluate((element) => {
+      const input = element as HTMLInputElement;
+      const style = getComputedStyle(input);
+      const mirror = document.createElement("span");
+      mirror.textContent = input.value;
+      mirror.style.position = "fixed";
+      mirror.style.visibility = "hidden";
+      mirror.style.whiteSpace = "nowrap";
+      mirror.style.fontFamily = style.fontFamily;
+      mirror.style.fontWeight = style.fontWeight;
+      mirror.style.fontSize = style.fontSize;
+      mirror.style.letterSpacing = style.letterSpacing;
+      mirror.style.fontVariantNumeric = style.fontVariantNumeric;
+      document.body.appendChild(mirror);
+      const contentWidth = mirror.getBoundingClientRect().width;
+      mirror.remove();
+      const padding = parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
+      return contentWidth + padding + 4 <= input.clientWidth;
+    })).toBe(true);
+
+    const fittedSize = await amountInput.evaluate((input) => parseFloat(getComputedStyle(input).fontSize));
+    await amountInput.fill("1234");
+    await expect(amountInput).toHaveValue("1,234");
+    await expect.poll(() => amountInput.evaluate((input) => parseFloat(getComputedStyle(input).fontSize))).toBeGreaterThan(fittedSize);
+  }
+});
+
 test("keeps the history row padding even and separates secret controls on desktop and mobile", async ({ page }) => {
   await openHome(page);
   await registerPayment(page, "1000", "E2E履歴行1");
