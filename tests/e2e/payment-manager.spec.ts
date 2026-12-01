@@ -143,6 +143,27 @@ test("keeps long amounts fully visible in the top input on narrow and wide scree
   }
 });
 
+test("keeps the ones-place digit clear of the right edge of the top amount input", async ({ page }) => {
+  await openHome(page);
+  const amountInput = page.getByLabel("金額", { exact: true });
+
+  for (const width of [320, 390, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    await amountInput.fill("1234567");
+    await expect(amountInput).toHaveValue("1,234,567");
+
+    // Right alignment plus negative letter spacing can paint the last glyph
+    // beyond the input's content edge, even when the whole text width fits.
+    const trailingClearance = await amountInput.evaluate((element) => {
+      const style = getComputedStyle(element);
+      const paddingRight = Number.parseFloat(style.paddingRight);
+      const negativeTracking = Math.max(0, -(Number.parseFloat(style.letterSpacing) || 0));
+      return paddingRight - negativeTracking;
+    });
+    expect(trailingClearance).toBeGreaterThanOrEqual(2);
+  }
+});
+
 test("keeps the history row padding even and separates secret controls on desktop and mobile", async ({ page }) => {
   await openHome(page);
   await registerPayment(page, "1000", "E2E履歴行1");
