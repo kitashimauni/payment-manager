@@ -143,24 +143,28 @@ test("keeps long amounts fully visible in the top input on narrow and wide scree
   }
 });
 
-test("keeps the ones-place digit clear of the right edge of the top amount input", async ({ page }) => {
+test("avoids clipping the ones-place digit in the top amount input", async ({ page }) => {
   await openHome(page);
   const amountInput = page.getByLabel("金額", { exact: true });
 
   for (const width of [320, 390, 1280]) {
     await page.setViewportSize({ width, height: 800 });
-    await amountInput.fill("1234567");
-    await expect(amountInput).toHaveValue("1,234,567");
+    await amountInput.fill("4747479");
+    await expect(amountInput).toHaveValue("4,747,479");
 
-    // Right alignment plus negative letter spacing can paint the last glyph
-    // beyond the input's content edge, even when the whole text width fits.
-    const trailingClearance = await amountInput.evaluate((element) => {
-      const style = getComputedStyle(element);
-      const paddingRight = Number.parseFloat(style.paddingRight);
-      const negativeTracking = Math.max(0, -(Number.parseFloat(style.letterSpacing) || 0));
-      return paddingRight - negativeTracking;
+    // Native text inputs can clip the final glyph if negative tracking is
+    // combined with text-align: right. Padding alone does not prevent it.
+    const style = await amountInput.evaluate((element) => {
+      const computed = getComputedStyle(element);
+      return {
+        tracking: computed.letterSpacing,
+        inset: Number.parseFloat(computed.paddingRight),
+        align: computed.textAlign,
+      };
     });
-    expect(trailingClearance).toBeGreaterThanOrEqual(2);
+    expect(style.tracking === "normal" || Number.parseFloat(style.tracking) >= 0).toBe(true);
+    expect(style.inset).toBeGreaterThanOrEqual(8);
+    expect(style.align).toBe("right");
   }
 });
 
