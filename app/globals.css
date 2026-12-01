@@ -77,7 +77,8 @@ h3 { margin-bottom: 0; }
 .group-select { border: 0; padding: 5px 25px 5px 8px; color: var(--ink); background: transparent; font-weight: 750; text-align: right; }
 .amount-wrap { display: flex; align-items: baseline; gap: 8px; padding: 29px 0 25px; }
 .currency { color: var(--accent); font-size: 26px; font-weight: 700; }
-.amount-input { width: 100%; min-width: 0; border: 0; outline: 0; color: var(--ink); background: transparent; font-size: clamp(48px, 9vw, 77px); font-weight: 800; letter-spacing: -.08em; line-height: 1; text-align: right; font-variant-numeric: tabular-nums; }
+/* Negative tracking on a right-aligned input can clip the final (ones-place) glyph. */
+.amount-input { width: 100%; min-width: 0; border: 0; outline: 0; padding-inline-end: max(8px, .12em); color: var(--ink); background: transparent; font-size: clamp(48px, 9vw, 77px); font-weight: 800; letter-spacing: -.08em; line-height: 1; text-align: right; font-variant-numeric: tabular-nums; }
 .amount-input::placeholder { color: #d8d2c7; }
 .field { display: grid; gap: 8px; }
 .field-label { color: var(--muted); font-size: 12px; font-weight: 700; }
