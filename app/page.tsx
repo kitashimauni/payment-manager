@@ -18,6 +18,7 @@ import {
 import { formatYen } from "@/lib/format";
 import type { Category, Group, Payment, PaymentMethod, UserSettings } from "@/lib/types";
 import { PaymentList } from "@/components/payment-list";
+import { AmountInput } from "@/components/amount-input";
 import { OfflineAwareLink } from "@/components/offline-aware-link";
 import { Toast } from "@/components/toast";
 import { warmOfflineRoutes } from "@/lib/pwa";
@@ -154,12 +155,10 @@ export default function HomePage() {
 
           <div className="amount-wrap">
             <span className="currency">¥</span>
-            <input
+            <AmountInput
               className="amount-input"
               value={amount}
-              onChange={(event) => setAmount(event.target.value.replace(/[^0-9]/g, ""))}
-              inputMode="numeric"
-              pattern="[0-9]*"
+              onValueChange={setAmount}
               placeholder="0"
               aria-label="金額"
             />
@@ -204,7 +203,7 @@ export default function HomePage() {
             <input id="new-payment-secret" type="checkbox" checked={isSecret} onChange={(event) => setIsSecret(event.target.checked)} />
             <span>シークレット支払いとして登録</span>
           </label>
-          <p className="helper-text secret-help">履歴と最近の支払いから通常は非表示になります。集計・JSONバックアップ・同期には含まれます（暗号化ではありません）。</p>
+          <p className="helper-text secret-help">履歴では非表示。集計・同期・バックアップには含まれ、暗号化されません。</p>
           <button className="primary-button" type="submit" disabled={!amount || !selectedMethodId}>
             支払い登録
           </button>

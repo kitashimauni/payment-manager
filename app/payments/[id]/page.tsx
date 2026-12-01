@@ -6,6 +6,7 @@ import { formatDateTimeInput } from "@/lib/format";
 import { getPayment, listCategories, listGroups, listPaymentMethods, now, removePayment, savePayment, seedDefaultData, subscribeToLocalDataChanges, type LocalDataChange } from "@/lib/db";
 import type { Category, Group, Payment, PaymentMethod } from "@/lib/types";
 import { Toast } from "@/components/toast";
+import { AmountInput } from "@/components/amount-input";
 import { OfflineAwareLink } from "@/components/offline-aware-link";
 import { warmOfflineRoutes } from "@/lib/pwa";
 
@@ -113,7 +114,7 @@ export default function PaymentDetailPage() {
       <div className="page-header"><div><div className="eyebrow">Edit payment</div><h1>支払いを編集</h1><p className="lede">名目・グループ・カテゴリは後から変更できます。</p></div></div>
       <form className="detail-card panel" onSubmit={submit}>
         <div className="form-grid">
-          <div className="field"><label className="field-label" htmlFor="edit-amount">金額（円）</label><input id="edit-amount" className="text-input" inputMode="numeric" value={amount} onChange={(event) => setAmount(event.target.value.replace(/[^0-9]/g, ""))} /></div>
+          <div className="field"><label className="field-label" htmlFor="edit-amount">金額（円）</label><AmountInput id="edit-amount" className="text-input amount-text-input" value={amount} onValueChange={setAmount} /></div>
           <div className="field"><label className="field-label" htmlFor="edit-method">支払い方法</label><select id="edit-method" className="select-input" value={methodId} onChange={(event) => setMethodId(event.target.value)}>{methods.map((method) => <option value={method.id} key={method.id}>{method.name}{!method.isActive ? "（アーカイブ）" : ""}</option>)}</select></div>
           <div className="field"><label className="field-label" htmlFor="edit-title">名目（任意）</label><input id="edit-title" className="text-input" maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="昼食、コンビニ…" /></div>
           <div className="field"><label className="field-label" htmlFor="edit-group">グループ（任意）</label><select id="edit-group" className="select-input" value={groupId} onChange={(event) => setGroupId(event.target.value)}><option value="">グループなし</option>{groups.map((group) => <option value={group.id} key={group.id}>{group.name}</option>)}</select></div>
@@ -121,7 +122,7 @@ export default function PaymentDetailPage() {
           <div className="field"><label className="field-label" htmlFor="edit-paid-at">支払日時</label><input id="edit-paid-at" className="text-input" type="datetime-local" value={paidAt} onChange={(event) => setPaidAt(event.target.value)} /></div>
         </div>
         <label className="secret-option" htmlFor="edit-payment-secret"><input id="edit-payment-secret" type="checkbox" checked={isSecret} onChange={(event) => setIsSecret(event.target.checked)} />シークレット支払い</label>
-        <p className="helper-text secret-help">履歴では「シークレットを表示」を選んだ場合だけ表示されます。集計やJSONバックアップ・同期には含まれ、暗号化やアクセス制限は行われません。</p>
+        <p className="helper-text secret-help">履歴では非表示。集計・同期・バックアップには含まれ、暗号化されません。</p>
         <div className="form-actions"><button className="danger-button" type="button" onClick={() => void remove()}>削除</button><button className="primary-button" type="submit">変更を保存</button></div>
       </form>
       {toast ? <Toast message={toast} /> : null}
