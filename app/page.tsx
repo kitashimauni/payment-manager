@@ -157,6 +157,7 @@ export default function HomePage() {
             <span className="currency">¥</span>
             <AmountInput
               className="amount-input"
+              fitToWidth
               value={amount}
               onValueChange={setAmount}
               placeholder="0"
