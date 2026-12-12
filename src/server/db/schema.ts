@@ -79,6 +79,11 @@ export const groups = pgTable(
     userId: text("user_id").notNull(),
     name: varchar("name", { length: 80 }).notNull(),
     status: groupStatus("status").notNull().default("active"),
+    /**
+     * Status transitions have their own version so a stale device renaming a
+     * group cannot revert an archive or restore with its older status.
+     */
+    statusUpdatedAt: timestamp("status_updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
     ...timestampColumns,
     syncVersion: syncVersionColumn(),
   },

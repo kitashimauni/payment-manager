@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { getSettings, getSyncState, listCategories, listGroups, listOutbox, listPaymentMethods, listPayments, listRecurringPayments, seedDefaultData, subscribeToLocalDataChanges, subscribeToOutboxChanges, trySync } from "@/lib/db";
+import { getSettings, getSyncState, listCategories, listAllGroups, listOutbox, listPaymentMethods, listPayments, listRecurringPayments, seedDefaultData, subscribeToLocalDataChanges, subscribeToOutboxChanges, trySync } from "@/lib/db";
 import type { Category, Group, Payment, PaymentMethod, RecurringPayment, SyncState, UserSettings } from "@/lib/types";
 import { OfflineAwareLink } from "@/components/offline-aware-link";
 import { PaymentExport } from "@/components/payment-export";
@@ -23,7 +23,7 @@ export default function SettingsPage() {
 
   async function refresh() {
     await seedDefaultData();
-    const [outbox, state, nextPayments, nextGroups, nextPaymentMethods, nextCategories, nextRecurring, nextSettings] = await Promise.all([listOutbox(), getSyncState(), listPayments(true), listGroups(), listPaymentMethods(true), listCategories(true), listRecurringPayments(true), getSettings()]);
+    const [outbox, state, nextPayments, nextGroups, nextPaymentMethods, nextCategories, nextRecurring, nextSettings] = await Promise.all([listOutbox(), getSyncState(), listPayments(true), listAllGroups(), listPaymentMethods(true), listCategories(true), listRecurringPayments(true), getSettings()]);
     setPending(outbox.length);
     setSyncState(state);
     setPayments(nextPayments);

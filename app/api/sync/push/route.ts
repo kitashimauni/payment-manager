@@ -48,6 +48,7 @@ function groupChange(row: typeof groups.$inferSelect): PullChange {
       id: row.id,
       name: row.name,
       status: row.status,
+      statusUpdatedAt: row.statusUpdatedAt.toISOString(),
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
       deletedAt: row.deletedAt?.toISOString() ?? null,
@@ -203,11 +204,12 @@ export async function POST(request: Request) {
 
       const assertGroupOwned = async (groupId: string) => {
         const [group] = await transaction
-          .select({ id: groups.id })
+          .select({ status: groups.status, deletedAt: groups.deletedAt })
           .from(groups)
           .where(and(eq(groups.userId, userId), eq(groups.id, groupId)))
           .limit(1);
         if (!group) throw new PushRejectedError("group is not owned by the authenticated user");
+        return group;
       };
 
       const assertCategoryOwned = async (categoryId: string) => {
@@ -263,39 +265,112 @@ export async function POST(request: Request) {
         if (!method) throw new PushRejectedError("payment method is not owned by the authenticated user");
       };
 
-      const saveGroup = async (payload: GroupPushPayload) => {
-        const saved = await transaction
-          .insert(groups)
-          .values({
+      const saveGroup = async (payload: GroupPushPayload, operationType: "GROUP_UPSERT" | "GROUP_DELETE") => {
+        const [current] = await transaction
+          .select()
+          .from(groups)
+          .where(and(eq(groups.userId, userId), eq(groups.id, payload.id)))
+          .limit(1);
+
+        if (!current) {
+          const statusUpdatedAt = date(payload.statusUpdatedAt ?? payload.updatedAt);
+          await transaction.insert(groups).values({
             id: payload.id,
             userId,
             name: payload.name,
             status: payload.status,
+            statusUpdatedAt,
             createdAt: date(payload.createdAt),
             updatedAt: date(payload.updatedAt),
             deletedAt: payload.deletedAt === null ? null : date(payload.deletedAt),
-          })
-          .onConflictDoUpdate({
-            target: [groups.userId, groups.id],
-            where: sql`${groups.updatedAt} <= excluded.updated_at`,
-            set: {
-              name: payload.name,
-              status: payload.status,
-              updatedAt: date(payload.updatedAt),
-              deletedAt: payload.deletedAt === null ? null : date(payload.deletedAt),
-              syncVersion: nextSyncVersion(),
-            },
-          })
-          .returning({ id: groups.id });
-        if (saved.length === 0) {
-          const [current] = await transaction
-            .select()
-            .from(groups)
-            .where(and(eq(groups.userId, userId), eq(groups.id, payload.id)))
-            .limit(1);
-          if (!current) throw new Error("group conflict row disappeared");
-          staleChanges.push(groupChange(current));
+          });
+          if (payload.status === "archived" || payload.deletedAt !== null) {
+            await clearSelectedGroup(payload.id, date(payload.updatedAt));
+          }
+          return;
         }
+
+        const nameTimestamp = date(payload.updatedAt);
+        // A pre-status-version client cannot distinguish a rename from a
+        // restore. Treat it as name-only, but preserve a legacy archive and
+        // deletion so an outbox entry created before this schema is not lost.
+        const legacyArchive = payload.status === "archived" && current.status === "active";
+        const statusTimestamp = payload.statusUpdatedAt !== undefined
+          ? date(payload.statusUpdatedAt)
+          : operationType === "GROUP_DELETE" || legacyArchive ? nameTimestamp : null;
+        const incomingDeletedAt = payload.deletedAt === null ? null : date(payload.deletedAt);
+
+        const nameWins = nameTimestamp.getTime() >= current.updatedAt.getTime();
+        const statusWins = statusTimestamp !== null && statusTimestamp.getTime() >= current.statusUpdatedAt.getTime();
+
+        const nextName = nameWins ? payload.name : current.name;
+        const nextStatus = statusWins ? payload.status : current.status;
+        const nextStatusUpdatedAt = statusWins && statusTimestamp !== null ? statusTimestamp : current.statusUpdatedAt;
+        const nextDeletedAt = statusWins ? incomingDeletedAt : current.deletedAt;
+        const nextUpdatedAt = new Date(Math.max(
+          current.updatedAt.getTime(),
+          nameTimestamp.getTime(),
+          statusTimestamp?.getTime() ?? 0,
+        ));
+
+        const changed = nextName !== current.name ||
+          nextStatus !== current.status ||
+          nextStatusUpdatedAt.getTime() !== current.statusUpdatedAt.getTime() ||
+          (nextDeletedAt?.getTime() ?? null) !== (current.deletedAt?.getTime() ?? null) ||
+          nextUpdatedAt.getTime() !== current.updatedAt.getTime();
+
+        if (changed) {
+          await transaction.update(groups)
+            .set({
+              name: nextName,
+              status: nextStatus,
+              statusUpdatedAt: nextStatusUpdatedAt,
+              updatedAt: nextUpdatedAt,
+              deletedAt: nextDeletedAt,
+              syncVersion: nextSyncVersion(),
+            })
+            .where(and(eq(groups.userId, userId), eq(groups.id, payload.id)));
+        }
+
+        const effective = await transaction
+          .select()
+          .from(groups)
+          .where(and(eq(groups.userId, userId), eq(groups.id, payload.id)))
+          .limit(1)
+          .then((rows) => rows[0]);
+        if (!effective) throw new Error("group conflict row disappeared");
+
+        // The archiving device may not know another device selected this group.
+        if (effective.status === "archived" || effective.deletedAt !== null) {
+          await clearSelectedGroup(effective.id, effective.updatedAt);
+        }
+
+        const lostValues = payload.name !== effective.name ||
+          payload.status !== effective.status ||
+          (incomingDeletedAt?.getTime() ?? null) !== (effective.deletedAt?.getTime() ?? null) ||
+          nameTimestamp.getTime() !== effective.updatedAt.getTime() ||
+          (payload.statusUpdatedAt !== undefined &&
+            date(payload.statusUpdatedAt).getTime() !== effective.statusUpdatedAt.getTime());
+        if (lostValues) {
+          if (!changed) {
+            // The merge changed nothing, but the pusher still needs a durable
+            // Pull record if applying the Push response fails.
+            await transaction.update(groups)
+              .set({ syncVersion: nextSyncVersion() })
+              .where(and(eq(groups.userId, userId), eq(groups.id, payload.id)));
+          }
+          staleChanges.push(groupChange(effective));
+        }
+      };
+
+      const clearSelectedGroup = async (groupId: string, updatedAt: Date) => {
+        await transaction.update(userSettings)
+          .set({
+            currentGroupId: null,
+            updatedAt: sql`greatest(${userSettings.updatedAt}, ${updatedAt.toISOString()}::timestamptz)`,
+            syncVersion: nextSyncVersion(),
+          })
+          .where(and(eq(userSettings.userId, userId), eq(userSettings.currentGroupId, groupId)));
       };
 
       const savePaymentMethod = async (payload: PaymentMethodPushPayload) => {
@@ -372,7 +447,19 @@ export async function POST(request: Request) {
 
       const saveRecurring = async (payload: RecurrencePushPayload) => {
         await assertPaymentMethodOwned(payload.paymentMethodId);
-        if (payload.groupId !== null) await assertGroupOwned(payload.groupId);
+        const [existing] = await transaction.select().from(recurringPayments)
+          .where(and(eq(recurringPayments.userId, userId), eq(recurringPayments.id, payload.id))).limit(1);
+
+        let groupId = payload.groupId;
+        if (groupId !== null) {
+          const group = await assertGroupOwned(groupId);
+          // Existing rules keep their historical group even after archiving;
+          // a new or re-pointed rule must use an active group.
+          const keepsHistoricalGroup = existing?.groupId === groupId;
+          if ((group.status !== "active" || group.deletedAt !== null) && !keepsHistoricalGroup) {
+            groupId = null;
+          }
+        }
         if (payload.categoryId !== null) await assertCategoryOwned(payload.categoryId);
         const saved = await transaction
           .insert(recurringPayments)
@@ -383,7 +470,7 @@ export async function POST(request: Request) {
             amount: payload.amount,
             amountType: payload.amountType,
             paymentMethodId: payload.paymentMethodId,
-            groupId: payload.groupId,
+            groupId,
             categoryId: payload.categoryId,
             startDate: payload.startDate,
             endDate: payload.endDate,
@@ -401,7 +488,7 @@ export async function POST(request: Request) {
               amount: payload.amount,
               amountType: payload.amountType,
               paymentMethodId: payload.paymentMethodId,
-              groupId: payload.groupId,
+              groupId,
               categoryId: payload.categoryId,
               startDate: payload.startDate,
               endDate: payload.endDate,
@@ -412,7 +499,7 @@ export async function POST(request: Request) {
               syncVersion: nextSyncVersion(),
             },
           })
-          .returning({ id: recurringPayments.id });
+          .returning();
         if (saved.length === 0) {
           const [current] = await transaction
             .select()
@@ -421,19 +508,33 @@ export async function POST(request: Request) {
             .limit(1);
           if (!current) throw new Error("recurring rule conflict row disappeared");
           staleChanges.push(recurringChange(current));
+        } else if (saved[0].groupId !== payload.groupId) {
+          staleChanges.push(recurringChange(saved[0]));
         }
       };
 
       const savePayment = async (payload: PaymentPushPayload) => {
         await assertPaymentMethodOwned(payload.paymentMethodId);
-        if (payload.groupId !== null) await assertGroupOwned(payload.groupId);
-        if (payload.categoryId !== null && payload.categoryId !== undefined) await assertCategoryOwned(payload.categoryId);
-        if (payload.recurringPaymentId) await assertRecurringOwned(payload.recurringPaymentId);
-
         // The occurrence identity must survive user edits and logical deletes.
         // Clearing it would allow the scheduler to register the same charge again.
         const [existing] = await transaction.select().from(payments)
           .where(and(eq(payments.userId, userId), eq(payments.id, payload.id))).limit(1);
+
+        let groupId = payload.groupId;
+        if (groupId !== null) {
+          const group = await assertGroupOwned(groupId);
+          // Archiving only removes the group from new records. A payment that
+          // already belonged to it keeps its historical association, while a
+          // stale offline device must not create a new link to an archived or
+          // deleted group.
+          const keepsHistoricalGroup = existing?.groupId === groupId;
+          if ((group.status !== "active" || group.deletedAt !== null) && !keepsHistoricalGroup) {
+            groupId = null;
+          }
+        }
+        if (payload.categoryId !== null && payload.categoryId !== undefined) await assertCategoryOwned(payload.categoryId);
+        if (payload.recurringPaymentId) await assertRecurringOwned(payload.recurringPaymentId);
+
         if (existing?.recurringPaymentId && payload.recurringPaymentId !== undefined &&
           (existing.recurringPaymentId !== payload.recurringPaymentId ||
            existing.recurringOccurrenceDate !== payload.recurringOccurrenceDate)) {
@@ -486,7 +587,7 @@ export async function POST(request: Request) {
             paymentMethodId: payload.paymentMethodId,
             title: payload.title,
             isSecret: payload.isSecret ?? false,
-            groupId: payload.groupId,
+            groupId,
             categoryId: payload.categoryId ?? null,
             recurringPaymentId: payload.recurringPaymentId ?? null,
             recurringOccurrenceDate: payload.recurringOccurrenceDate ?? null,
@@ -505,7 +606,7 @@ export async function POST(request: Request) {
               // Legacy clients do not know this field: omission must never
               // clear a previously saved secret flag.
               ...(payload.isSecret === undefined ? {} : { isSecret: payload.isSecret }),
-              groupId: payload.groupId,
+              groupId,
               // Updates from pre-category clients must not erase the existing
               // assignment just because their payload omitted the field.
               ...(payload.categoryId === undefined ? {} : { categoryId: payload.categoryId }),
@@ -519,7 +620,7 @@ export async function POST(request: Request) {
               syncVersion: nextSyncVersion(),
             },
           })
-          .returning({ id: payments.id });
+          .returning();
         if (saved.length === 0) {
           const [current] = await transaction
             .select()
@@ -528,17 +629,23 @@ export async function POST(request: Request) {
             .limit(1);
           if (!current) throw new Error("payment conflict row disappeared");
           staleChanges.push(paymentChange(current));
+        } else if (saved[0].groupId !== payload.groupId) {
+          // Return the corrected payment so the offline device converges on
+          // the same group assignment instead of retrying the archived link.
+          staleChanges.push(paymentChange(saved[0]));
         }
       };
 
       const saveSettings = async (payload: SettingsPushPayload) => {
-        if (payload.currentGroupId !== null) await assertGroupOwned(payload.currentGroupId);
+        // An offline device may still be selecting a group archived since its last Pull.
+        const group = payload.currentGroupId === null ? null : await assertGroupOwned(payload.currentGroupId);
+        const currentGroupId = group?.status === "active" && !group.deletedAt ? payload.currentGroupId : null;
 
         const saved = await transaction
           .insert(userSettings)
           .values({
             userId,
-            currentGroupId: payload.currentGroupId,
+            currentGroupId,
             createdAt: date(payload.createdAt),
             updatedAt: date(payload.updatedAt),
             deletedAt: null,
@@ -547,13 +654,13 @@ export async function POST(request: Request) {
             target: userSettings.userId,
             where: sql`${userSettings.updatedAt} <= excluded.updated_at`,
             set: {
-              currentGroupId: payload.currentGroupId,
+              currentGroupId,
               updatedAt: date(payload.updatedAt),
               deletedAt: null,
               syncVersion: nextSyncVersion(),
             },
           })
-          .returning({ userId: userSettings.userId });
+          .returning();
         if (saved.length === 0) {
           const [current] = await transaction
             .select()
@@ -562,6 +669,8 @@ export async function POST(request: Request) {
             .limit(1);
           if (!current) throw new Error("settings conflict row disappeared");
           staleChanges.push(settingsChange(current));
+        } else if (currentGroupId !== payload.currentGroupId) {
+          staleChanges.push(settingsChange(saved[0]));
         }
       };
 
@@ -569,7 +678,7 @@ export async function POST(request: Request) {
         switch (operation.type) {
           case "GROUP_UPSERT":
           case "GROUP_DELETE":
-            await saveGroup(operation.payload);
+            await saveGroup(operation.payload, operation.type);
             break;
           case "CATEGORY_UPSERT":
           case "CATEGORY_DELETE":

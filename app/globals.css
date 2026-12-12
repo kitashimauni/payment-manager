@@ -136,7 +136,8 @@ h3 { margin-bottom: 0; }
 .secret-tag { color: #8b4e23; background: #fff0d8; font-weight: 750; }
 .row-chevron { position: absolute; top: 50%; right: 0; color: #c2baac; font-size: 23px; transform: translateY(-53%); }
 .empty-state { padding: 27px 13px; color: var(--muted); text-align: center; font-size: 13px; }
-.date-heading { padding: 8px 0 10px; color: var(--muted); font-size: 12px; letter-spacing: .05em; }
+.date-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; padding: 8px 0 10px; color: var(--muted); font-size: 12px; letter-spacing: .05em; }
+.date-total { margin-left: auto; text-align: right; overflow-wrap: anywhere; color: var(--ink); font-size: 14px; letter-spacing: normal; font-variant-numeric: tabular-nums; }
 .history-section { margin-bottom: 24px; }
 .history-section .payment-list { padding: 0 17px; border: 1px solid var(--line); border-radius: 18px; background: var(--paper); }
 .history-section .payment-row:first-child { padding-top: 14px; }

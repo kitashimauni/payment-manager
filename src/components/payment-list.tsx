@@ -70,6 +70,11 @@ export function PaymentList({
   );
 }
 
-export function PaymentDateHeading({ value }: { value: string }) {
-  return <h3 className="date-heading">{formatDate(value)}</h3>;
+export function PaymentDateHeading({ value, total }: { value: string; total: number }) {
+  return (
+    <h3 className="date-heading">
+      <span>{formatDate(value)}</span>
+      <span className="date-total">合計 {formatYen(total)}</span>
+    </h3>
+  );
 }

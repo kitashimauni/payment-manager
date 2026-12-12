@@ -23,6 +23,7 @@ function groupRecord(row: typeof groups.$inferSelect): PullRecord {
     id: row.id,
     name: row.name,
     status: row.status,
+    statusUpdatedAt: row.statusUpdatedAt.toISOString(),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     deletedAt: row.deletedAt?.toISOString() ?? null,

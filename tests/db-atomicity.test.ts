@@ -13,6 +13,8 @@ import {
   getSettings,
   getSyncState,
   listGroups,
+  listAllGroups,
+  setGroupStatus,
   listCategories,
   listPaymentMethods,
   listOutbox,
@@ -65,6 +67,7 @@ function group(id: string) {
     id,
     name: "テストグループ",
     status: "active" as const,
+    statusUpdatedAt: timestamp,
     createdAt: timestamp,
     updatedAt: timestamp,
     deletedAt: null,
@@ -208,6 +211,7 @@ describe("IndexedDB entity/outbox atomicity", () => {
       id: "atomic-group-failure",
       name: "テストグループ",
       status: "active" as const,
+      statusUpdatedAt: timestamp,
       createdAt: timestamp,
       updatedAt: timestamp,
       deletedAt: null,
@@ -232,6 +236,76 @@ describe("IndexedDB entity/outbox atomicity", () => {
     expect(await getPayment(groupedPayment.id)).toEqual(groupedPayment);
     expect(await getSettings()).toEqual(settings);
     expect((await listOutbox()).map((entry) => entry.id).sort()).toEqual(beforeOutbox);
+  });
+
+  it("archives the current group atomically and never restores its selection", async () => {
+    const trip = group("archive-trip");
+    const expense = { ...payment("archive-payment"), groupId: trip.id };
+    await saveGroup(trip);
+    await savePayment(expense);
+    const selection = { id: "local" as const, currentGroupId: trip.id, createdAt: trip.createdAt, updatedAt: trip.updatedAt };
+    await saveSettings(selection);
+    const before = new Set((await listOutbox()).map((entry) => entry.id));
+    const original = IDBObjectStore.prototype.add;
+    const add = vi.spyOn(IDBObjectStore.prototype, "add").mockImplementation(function (this: IDBObjectStore, value) {
+      if (value.type === "SETTINGS_UPSERT") throw new Error("settings outbox failed");
+      return original.call(this, value);
+    });
+    try {
+      await expect(setGroupStatus(trip.id, "archived")).rejects.toThrow("settings outbox failed");
+    } finally {
+      add.mockRestore();
+    }
+    expect(await getGroup(trip.id)).toEqual(trip);
+    expect(await getSettings()).toEqual(selection);
+    expect(await listOutbox()).toHaveLength(before.size);
+
+    await setGroupStatus(trip.id, "archived");
+    expect(await listGroups()).not.toContainEqual(expect.objectContaining({ id: trip.id }));
+    expect(await listAllGroups()).toContainEqual(expect.objectContaining({ id: trip.id, status: "archived" }));
+    expect(await getPayment(expense.id)).toEqual(expense);
+    expect((await getSettings())?.currentGroupId).toBeNull();
+    const added = (await listOutbox()).filter((entry) => !before.has(entry.id));
+    expect(added.map((entry) => entry.type).sort()).toEqual(["GROUP_UPSERT", "SETTINGS_UPSERT"]);
+    await saveSettings(selection);
+    await setGroupStatus(trip.id, "active");
+    expect((await getSettings())?.currentGroupId).toBeNull();
+    expect(await listGroups()).toContainEqual(expect.objectContaining({ id: trip.id }));
+  });
+
+  it("keeps a rename from changing the archived status version", async () => {
+    const trip = group("status-version-rename");
+    await saveGroup(trip);
+    await setGroupStatus(trip.id, "archived");
+    const archived = await getGroup(trip.id);
+    if (!archived) throw new Error("archived group was not stored");
+
+    await saveGroup({
+      ...archived,
+      name: "名前だけ変更",
+      updatedAt: new Date(Date.parse(archived.updatedAt) + 1000).toISOString(),
+    });
+    const renamed = await getGroup(trip.id);
+    expect(renamed).toMatchObject({
+      name: "名前だけ変更",
+      status: "archived",
+      statusUpdatedAt: archived.statusUpdatedAt,
+    });
+    expect(renamed!.updatedAt > archived.updatedAt).toBe(true);
+  });
+
+  it("clears a selection when archive and stale settings arrive in separate pulls", async () => {
+    const trip = group("remote-archive-trip");
+    const settings = { id: "local" as const, currentGroupId: trip.id, createdAt: trip.createdAt, updatedAt: trip.updatedAt };
+    await saveGroup(trip);
+    await saveSettings(settings);
+    const updatedAt = new Date(Date.parse(trip.updatedAt) + 1000).toISOString();
+    const before = await listOutbox();
+    await applyRemoteChanges([{ type: "GROUP_UPSERT", entityId: trip.id, payload: { ...trip, status: "archived", updatedAt, statusUpdatedAt: updatedAt } }], "a", await getSyncState());
+    expect((await getSettings())?.currentGroupId).toBeNull();
+    await applyRemoteChanges([{ type: "SETTINGS_UPSERT", entityId: "local", payload: { ...settings, updatedAt } }], "b", await getSyncState());
+    expect((await getSettings())?.currentGroupId).toBeNull();
+    expect(await listOutbox()).toEqual(before);
   });
 
   it("creates groups, toggles the current group, and unlinks payments on deletion", async () => {

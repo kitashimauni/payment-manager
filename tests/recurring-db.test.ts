@@ -62,7 +62,7 @@ describe("recurring IndexedDB / outbox / server pull", () => {
   });
 
   it("unlinks group deletion from future rules while keeping historical Payments", async () => {
-    const group = { id: "recurring-group", name: "旅行", status: "active" as const, createdAt: timestamp, updatedAt: timestamp, deletedAt: null };
+    const group = { id: "recurring-group", name: "旅行", status: "active" as const, statusUpdatedAt: timestamp, createdAt: timestamp, updatedAt: timestamp, deletedAt: null };
     await saveGroup(group);
     const future = { ...rule, id: "future-rule", groupId: group.id, updatedAt: "2026-11-30T00:00:00.000Z" };
     await saveRecurringPayment(future);

@@ -3,7 +3,7 @@
 import { useParams, useRouter } from "next/navigation";
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { formatDateTimeInput } from "@/lib/format";
-import { getPayment, listCategories, listGroups, listPaymentMethods, now, removePayment, savePayment, seedDefaultData, subscribeToLocalDataChanges, type LocalDataChange } from "@/lib/db";
+import { getPayment, listCategories, listAllGroups, listPaymentMethods, now, removePayment, savePayment, seedDefaultData, subscribeToLocalDataChanges, type LocalDataChange } from "@/lib/db";
 import type { Category, Group, Payment, PaymentMethod } from "@/lib/types";
 import { Toast } from "@/components/toast";
 import { AmountInput } from "@/components/amount-input";
@@ -43,7 +43,7 @@ export default function PaymentDetailPage() {
 
   async function refresh() {
     await seedDefaultData();
-    const [nextPayment, nextMethods, nextGroups, nextCategories] = await Promise.all([getPayment(paymentId), listPaymentMethods(true), listGroups(), listCategories(true)]);
+    const [nextPayment, nextMethods, nextGroups, nextCategories] = await Promise.all([getPayment(paymentId), listPaymentMethods(true), listAllGroups(), listCategories(true)]);
     if (nextPayment && !nextPayment.deletedAt) {
       setPayment(nextPayment);
       setAmount(String(nextPayment.amount));
@@ -64,7 +64,7 @@ export default function PaymentDetailPage() {
 
   async function refreshReferences() {
     await seedDefaultData();
-    const [nextMethods, nextGroups, nextCategories] = await Promise.all([listPaymentMethods(true), listGroups(), listCategories(true)]);
+    const [nextMethods, nextGroups, nextCategories] = await Promise.all([listPaymentMethods(true), listAllGroups(), listCategories(true)]);
     setMethods(nextMethods);
     setGroups(nextGroups);
     setCategories(nextCategories);
@@ -92,6 +92,10 @@ export default function PaymentDetailPage() {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!payment || !Number.isSafeInteger(Number(amount)) || Number(amount) <= 0 || !methodId || !paidAt) return;
+    if (groupId && groupId !== payment.groupId && !groups.some((group) => group.id === groupId && group.status === "active")) {
+      setToast("このグループは利用できません。グループを選び直してください。");
+      return;
+    }
     const updated = { ...payment, amount: Number(amount), title: title.trim() || null, paymentMethodId: methodId, groupId: groupId || null, categoryId: categoryId || null, paidAt: new Date(paidAt).toISOString(), isSecret, updatedAt: now() };
     await savePayment(updated);
     setPayment(updated);
@@ -117,7 +121,7 @@ export default function PaymentDetailPage() {
           <div className="field"><label className="field-label" htmlFor="edit-amount">金額（円）</label><AmountInput id="edit-amount" className="text-input amount-text-input" value={amount} onValueChange={setAmount} /></div>
           <div className="field"><label className="field-label" htmlFor="edit-method">支払い方法</label><select id="edit-method" className="select-input" value={methodId} onChange={(event) => setMethodId(event.target.value)}>{methods.map((method) => <option value={method.id} key={method.id}>{method.name}{!method.isActive ? "（アーカイブ）" : ""}</option>)}</select></div>
           <div className="field"><label className="field-label" htmlFor="edit-title">名目（任意）</label><input id="edit-title" className="text-input" maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="昼食、コンビニ…" /></div>
-          <div className="field"><label className="field-label" htmlFor="edit-group">グループ（任意）</label><select id="edit-group" className="select-input" value={groupId} onChange={(event) => setGroupId(event.target.value)}><option value="">グループなし</option>{groups.map((group) => <option value={group.id} key={group.id}>{group.name}</option>)}</select></div>
+          <div className="field"><label className="field-label" htmlFor="edit-group">グループ（任意）</label><select id="edit-group" className="select-input" value={groupId} onChange={(event) => setGroupId(event.target.value)}><option value="">グループなし</option>{groups.filter((group) => group.status === "active" || group.id === payment.groupId).map((group) => <option value={group.id} key={group.id}>{group.name}{group.status === "archived" ? "（アーカイブ済み）" : ""}</option>)}</select></div>
           <div className="field"><label className="field-label" htmlFor="edit-category">カテゴリ（任意・グループとは別）</label><select id="edit-category" className="select-input" value={categoryId} onChange={(event) => setCategoryId(event.target.value)}><option value="">未分類</option>{categories.filter((category) => (category.isActive && !category.deletedAt) || category.id === categoryId).map((category) => <option value={category.id} key={category.id}>{category.name}{!category.isActive || category.deletedAt ? "（アーカイブ済み）" : ""}</option>)}</select></div>
           <div className="field"><label className="field-label" htmlFor="edit-paid-at">支払日時</label><input id="edit-paid-at" className="text-input" type="datetime-local" value={paidAt} onChange={(event) => setPaidAt(event.target.value)} /></div>
         </div>

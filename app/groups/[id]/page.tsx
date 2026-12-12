@@ -2,7 +2,7 @@
 
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getGroup, getSettings, listCategories, listPaymentMethods, listPayments, now, removeGroup, saveGroup, saveSettings, seedDefaultData, subscribeToLocalDataChanges, type LocalDataChange } from "@/lib/db";
+import { getGroup, getSettings, listCategories, listPaymentMethods, listPayments, now, removeGroup, saveGroup, saveSettings, seedDefaultData, setGroupStatus, subscribeToLocalDataChanges, type LocalDataChange } from "@/lib/db";
 import { formatYen } from "@/lib/format";
 import type { Category, Group, Payment, PaymentMethod, UserSettings } from "@/lib/types";
 import { PaymentList } from "@/components/payment-list";
@@ -26,11 +26,11 @@ export default function GroupDetailPage() {
 
   groupNameDirtyRef.current = group ? groupName !== group.name : false;
 
-  async function refresh() {
+  async function refresh(keepName = false) {
     await seedDefaultData();
     const [nextGroup, nextPayments, nextMethods, nextCategories, nextSettings] = await Promise.all([getGroup(params.id), listPayments(), listPaymentMethods(true), listCategories(true), getSettings()]);
     setGroup(nextGroup && !nextGroup.deletedAt ? nextGroup : null);
-    setGroupName(nextGroup?.name ?? "");
+    if (!keepName) setGroupName(nextGroup?.name ?? "");
     setPayments(nextPayments.filter((payment) => payment.groupId === params.id));
     setMethods(nextMethods);
     setCategories(nextCategories);
@@ -54,9 +54,8 @@ export default function GroupDetailPage() {
       if (change.kind === "groups" && change.entityId === params.id) {
         if (change.source === "remote" && groupNameDirtyRef.current) {
           setToast("サーバー側でこのグループが変更されました。入力内容を確認して保存してください。");
-          return;
         }
-        void refresh();
+        void refresh(groupNameDirtyRef.current);
         return;
       }
       if (change.kind === "payments" || change.kind === "paymentMethods" || change.kind === "categories" || change.kind === "settings") {
@@ -81,8 +80,20 @@ export default function GroupDetailPage() {
     const updated = { ...group, name: cleanName, updatedAt: now() };
     await saveGroup(updated);
     setGroup(updated);
+    setGroupName(cleanName);
     setToast("グループ名を変更しました");
     window.setTimeout(() => setToast(""), 3000);
+  }
+
+  async function toggleArchive() {
+    if (!group) return;
+    const archive = group.status === "active";
+    if (archive && !window.confirm(`「${group.name}」をアーカイブしますか？\n過去の支払いと合計は残ります。新しい支払いでは選択できず、このグループの定期支払いはグループなしで記録されます。\n後から再表示できます。`)) return;
+    try {
+      await setGroupStatus(group.id, archive ? "archived" : "active");
+    } catch {
+      setToast("グループの状態を変更できませんでした。");
+    }
   }
 
   async function remove() {
@@ -96,12 +107,24 @@ export default function GroupDetailPage() {
 
   return <div className="page-narrow">
     <OfflineAwareLink href="/groups" className="back-link">← グループ一覧に戻る</OfflineAwareLink>
-    <div className="page-header"><div><div className="eyebrow">Group detail</div><h1>{group.name}</h1><p className="lede">このグループに所属する支払いです。</p></div><button className="secondary-button" type="button" onClick={() => void toggleCurrent()}>{settings?.currentGroupId === group.id ? "Current Groupを解除" : "Current Groupに設定"}</button></div>
+    <div className="page-header">
+      <div>
+        <div className="eyebrow">Group detail</div>
+        <h1>{group.name}</h1>
+        <p className="lede">{group.status === "archived" ? "アーカイブ済みです。再表示すると、新しい支払いで選択できます。" : "このグループに所属する支払いです。"}</p>
+      </div>
+      {group.status === "active" ?
+        <button className="secondary-button" type="button" onClick={() => void toggleCurrent()}>{settings?.currentGroupId === group.id ? "Current Groupを解除" : "Current Groupに設定"}</button> :
+        <button className="secondary-button" type="button" onClick={() => void toggleArchive()}>再表示</button>}
+    </div>
     <div className="panel" style={{ marginBottom: 16 }}><div className="group-add" style={{ marginBottom: 0 }}><input className="text-input" value={groupName} onChange={(event) => setGroupName(event.target.value.slice(0, 80))} maxLength={80} aria-label="グループ名" /><button className="secondary-button" type="button" onClick={() => void rename()}>名前を変更</button></div></div>
     <div className="total-card"><div><div className="eyebrow">Total</div><p className="total-amount">{formatYen(total)}</p></div><span className="total-count">{payments.length}件</span></div>
     <p className="helper-text secret-help">合計額・件数にはシークレット支払いも含まれます。下の一覧は通常の支払い{visiblePayments.length}件のみ表示しています。</p>
     <PaymentList payments={visiblePayments} paymentMethods={methods} groups={[group]} categories={categories} emptyMessage="表示できる支払いはありません。" />
-    <div style={{ marginTop: 24, textAlign: "right" }}><button className="small-button" type="button" onClick={() => void remove()}>グループを削除</button></div>
+    <div className="form-actions" style={{ marginTop: 24 }}>
+      {group.status === "active" ? <button className="small-button" type="button" onClick={() => void toggleArchive()}>アーカイブ</button> : null}
+      <button className="small-button ghost" type="button" onClick={() => void remove()}>グループを削除</button>
+    </div>
     {toast ? <Toast message={toast} /> : null}
   </div>;
 }

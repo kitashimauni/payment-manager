@@ -32,6 +32,11 @@ export type Group = {
   id: string;
   name: string;
   status: EntityStatus;
+  /**
+   * Last status transition version. Name-only updates advance `updatedAt`
+   * without moving this value, so an offline rename cannot revert an archive.
+   */
+  statusUpdatedAt: string;
   createdAt: string;
   updatedAt: string;
   deletedAt: string | null;

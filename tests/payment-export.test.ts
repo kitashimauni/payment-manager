@@ -23,7 +23,7 @@ function payment(id: string, overrides: Partial<Payment> = {}): Payment {
 }
 
 const groups: Group[] = [
-  { id: "trip", name: "京都旅行", status: "active", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", deletedAt: null },
+  { id: "trip", name: "京都旅行", status: "active", statusUpdatedAt: "2026-01-01T00:00:00.000Z", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", deletedAt: null },
 ];
 
 const categories: Category[] = [

@@ -7,7 +7,7 @@ Object.defineProperty(globalThis, "window", { value: windowMock, configurable: t
 Object.defineProperty(globalThis, "navigator", { value: { onLine: true }, configurable: true });
 
 import { getCategory, getGroup, getPayment, getRecurringPayment, getSettings, importPaymentBackup, listCategories, listGroups, listOutbox, listPaymentMethods, listPayments, savePayment, subscribeToLocalDataChanges } from "../src/lib/db";
-import type { PaymentExportData } from "../src/lib/payment-export";
+import { buildPaymentExportData, serializePaymentExportJson, type PaymentExportData } from "../src/lib/payment-export";
 import { parsePaymentBackup } from "../src/lib/payment-import";
 import type { Category, Group, Payment, PaymentMethod, RecurringPayment, UserSettings } from "../src/lib/types";
 
@@ -18,6 +18,7 @@ const group: Group = {
   id: "import-group",
   name: "取込グループ",
   status: "active",
+  statusUpdatedAt: timestamp,
   createdAt: timestamp,
   updatedAt: timestamp,
   deletedAt: null,
@@ -112,6 +113,10 @@ describe("payment backup import", () => {
   it("validates schema, entity fields, IDs, timestamps, and references", () => {
     const parsed = parsePaymentBackup(backup());
     expect(parsed).toEqual({ ok: true, data: backup() });
+
+    const legacyGroups = backup().groups.map(({ statusUpdatedAt: _statusUpdatedAt, ...legacyGroup }) => legacyGroup);
+    const legacyGroupsParsed = parsePaymentBackup({ ...backup(), groups: legacyGroups });
+    expect(legacyGroupsParsed.ok && legacyGroupsParsed.data.groups[0].statusUpdatedAt).toBe(group.updatedAt);
 
     expect(parsePaymentBackup({ ...backup(), schemaVersion: 4 }).ok).toBe(false);
     expect(parsePaymentBackup({ ...backup(), payments: [{ ...backup().payments[0], amount: 1e3 }] }).ok).toBe(true);
@@ -291,6 +296,133 @@ describe("payment backup import", () => {
     expect(await getPayment(imported.id)).toBeUndefined();
     expect(await getGroup(rollbackGroup.id)).toBeUndefined();
     expect((await listOutbox()).some((entry) => entry.entityId === imported.id)).toBe(false);
+  });
+
+  it("round-trips archived groups and their references without reselecting them", async () => {
+    const archived: Group = { ...group, id: "archived-trip", status: "archived" };
+    const expense = payment("archived-expense", { groupId: archived.id });
+    const rule = { ...recurring, id: "archived-trip-rule", groupId: archived.id };
+    const staleSelection = { ...settings, currentGroupId: archived.id, updatedAt: "2030-01-01T00:00:00.000Z" };
+    const exported = buildPaymentExportData([expense], [archived], [paymentMethod], staleSelection, timestamp, [category], [rule]);
+    const parsed = parsePaymentBackup(JSON.parse(serializePaymentExportJson(exported)));
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.data.payments[0].groupName).toBe(archived.name);
+    await importPaymentBackup(parsed.data);
+    expect(await getGroup(archived.id)).toEqual(archived);
+    expect((await getPayment(expense.id))?.groupId).toBe(archived.id);
+    expect((await getRecurringPayment(rule.id))?.groupId).toBe(archived.id);
+    expect((await getSettings())?.currentGroupId).toBeNull();
+    expect(await listOutbox()).toContainEqual(expect.objectContaining({ type: "SETTINGS_UPSERT", payload: await getSettings() }));
+  });
+
+  it("merges an imported rename without reverting a locally archived group", async () => {
+    const groupId = "merge-archived-group";
+    const archivedAt = "2026-09-09T12:10:00.000Z";
+    const renamedAt = "2026-09-09T12:20:00.000Z";
+    const importGroup = (value: Group) => importPaymentBackup(backup({
+      groups: [value], payments: [], categories: [], paymentMethods: [], settings: null,
+    }));
+
+    expect(await importGroup({
+      ...group, id: groupId, name: "アーカイブ済み", status: "archived",
+      updatedAt: archivedAt, statusUpdatedAt: archivedAt,
+    })).toEqual({ applied: 1, skipped: 0 });
+
+    // Device B renamed from its old active snapshot. Its name version is
+    // newer, but its status version predates the local archive.
+    expect(await importGroup({
+      ...group, id: groupId, name: "旧端末の名前", status: "active",
+      updatedAt: renamedAt, statusUpdatedAt: timestamp,
+    })).toEqual({ applied: 1, skipped: 0 });
+
+    expect(await getGroup(groupId)).toMatchObject({
+      name: "旧端末の名前", status: "archived",
+      updatedAt: renamedAt, statusUpdatedAt: archivedAt, deletedAt: null,
+    });
+  });
+
+  it("keeps an explicit local restore when an older archived backup is imported", async () => {
+    const groupId = "merge-restored-group";
+    const restoredAt = "2026-09-09T12:10:00.000Z";
+    const importedAt = "2026-09-09T12:20:00.000Z";
+    const oldArchiveAt = "2026-09-09T12:00:00.000Z";
+    const oldDeletedAt = "2026-09-09T12:05:00.000Z";
+    const importGroup = (value: Group) => importPaymentBackup(backup({
+      groups: [value], payments: [], categories: [], paymentMethods: [], settings: null,
+    }));
+
+    expect(await importGroup({
+      ...group, id: groupId, name: "再表示後", status: "active",
+      updatedAt: restoredAt, statusUpdatedAt: restoredAt,
+    })).toEqual({ applied: 1, skipped: 0 });
+
+    // The imported backup was made before the restore. Its newer name still
+    // applies, but the stale archive/deletion must not undo the restore.
+    expect(await importGroup({
+      ...group, id: groupId, name: "古いアーカイブ", status: "archived",
+      updatedAt: importedAt, statusUpdatedAt: oldArchiveAt, deletedAt: oldDeletedAt,
+    })).toEqual({ applied: 1, skipped: 0 });
+
+    expect(await getGroup(groupId)).toMatchObject({
+      name: "古いアーカイブ", status: "active",
+      updatedAt: importedAt, statusUpdatedAt: restoredAt, deletedAt: null,
+    });
+  });
+
+  it("applies newer imported group transitions and keeps equal versions local", async () => {
+    const groupId = "merge-transition-group";
+    const baseAt = "2026-09-09T12:00:00.000Z";
+    const archiveAt = "2026-09-09T12:10:00.000Z";
+    const restoreAt = "2026-09-09T12:20:00.000Z";
+    const deleteAt = "2026-09-09T12:30:00.000Z";
+    const importGroup = (value: Group) => importPaymentBackup(backup({
+      groups: [value], payments: [], categories: [], paymentMethods: [], settings: null,
+    }));
+
+    expect(await importGroup({
+      ...group, id: groupId, name: "ローカル", status: "active",
+      updatedAt: baseAt, statusUpdatedAt: baseAt,
+    })).toEqual({ applied: 1, skipped: 0 });
+
+    // Equal versions keep the local Group, matching import's strictly-newer
+    // rule for other entities.
+    expect(await importGroup({
+      ...group, id: groupId, name: "同時刻", status: "archived",
+      updatedAt: baseAt, statusUpdatedAt: baseAt,
+    })).toEqual({ applied: 0, skipped: 1 });
+    expect(await getGroup(groupId)).toMatchObject({ name: "ローカル", status: "active" });
+
+    // A newer status version wins while an equal name version stays local.
+    expect(await importGroup({
+      ...group, id: groupId, name: "古い名前", status: "archived",
+      updatedAt: baseAt, statusUpdatedAt: archiveAt,
+    })).toEqual({ applied: 1, skipped: 0 });
+    expect(await getGroup(groupId)).toMatchObject({
+      name: "ローカル", status: "archived", statusUpdatedAt: archiveAt,
+    });
+    expect((await listOutbox()).some((entry) => entry.entityId === groupId &&
+      entry.type === "GROUP_UPSERT" &&
+      (entry.payload as Group).status === "archived" &&
+      (entry.payload as Group).statusUpdatedAt === archiveAt)).toBe(true);
+
+    // A newer restore reopens it.
+    expect(await importGroup({
+      ...group, id: groupId, name: "再表示", status: "active",
+      updatedAt: restoreAt, statusUpdatedAt: restoreAt,
+    })).toEqual({ applied: 1, skipped: 0 });
+    expect(await getGroup(groupId)).toMatchObject({
+      name: "再表示", status: "active", deletedAt: null, statusUpdatedAt: restoreAt,
+    });
+
+    // A newer deletion wins and is recorded as GROUP_DELETE.
+    expect(await importGroup({
+      ...group, id: groupId, name: "再表示", status: "archived",
+      updatedAt: deleteAt, statusUpdatedAt: deleteAt, deletedAt: deleteAt,
+    })).toEqual({ applied: 1, skipped: 0 });
+    expect(await getGroup(groupId)).toMatchObject({ deletedAt: deleteAt });
+    expect((await listOutbox()).some((entry) => entry.entityId === groupId &&
+      entry.type === "GROUP_DELETE" &&
+      (entry.payload as Group).deletedAt === deleteAt)).toBe(true);
   });
 
   it("imports archived rules and deleted recurring-payment tombstones", async () => {

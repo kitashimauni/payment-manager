@@ -73,6 +73,21 @@ export function isPaymentVisible(payment: Payment, includeSecrets = false) {
   return !payment.deletedAt && (includeSecrets || payment.isSecret !== true);
 }
 
+export function groupVisiblePaymentsByDay(visiblePayments: readonly Payment[]) {
+  const days = new Map<string, { date: string; items: Payment[]; total: number }>();
+  for (const payment of visiblePayments) {
+    const date = new Date(payment.paidAt).toLocaleDateString("ja-JP");
+    let day = days.get(date);
+    if (!day) {
+      day = { date, items: [], total: 0 };
+      days.set(date, day);
+    }
+    day.items.push(payment);
+    day.total += payment.amount;
+  }
+  return Array.from(days.values());
+}
+
 export function filterPayments(payments: readonly Payment[], filters: PaymentSearchFilters, options: { includeSecrets?: boolean } = {}) {
   const query = filters.query.trim().toLocaleLowerCase("ja-JP");
   const minAmount = parseAmount(filters.minAmount);
