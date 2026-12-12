@@ -18,6 +18,7 @@ const group: Group = {
   id: "import-group",
   name: "取込グループ",
   status: "active",
+  statusUpdatedAt: timestamp,
   createdAt: timestamp,
   updatedAt: timestamp,
   deletedAt: null,
@@ -112,6 +113,10 @@ describe("payment backup import", () => {
   it("validates schema, entity fields, IDs, timestamps, and references", () => {
     const parsed = parsePaymentBackup(backup());
     expect(parsed).toEqual({ ok: true, data: backup() });
+
+    const legacyGroups = backup().groups.map(({ statusUpdatedAt: _statusUpdatedAt, ...legacyGroup }) => legacyGroup);
+    const legacyGroupsParsed = parsePaymentBackup({ ...backup(), groups: legacyGroups });
+    expect(legacyGroupsParsed.ok && legacyGroupsParsed.data.groups[0].statusUpdatedAt).toBe(group.updatedAt);
 
     expect(parsePaymentBackup({ ...backup(), schemaVersion: 4 }).ok).toBe(false);
     expect(parsePaymentBackup({ ...backup(), payments: [{ ...backup().payments[0], amount: 1e3 }] }).ok).toBe(true);

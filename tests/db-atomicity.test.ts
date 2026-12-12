@@ -67,6 +67,7 @@ function group(id: string) {
     id,
     name: "テストグループ",
     status: "active" as const,
+    statusUpdatedAt: timestamp,
     createdAt: timestamp,
     updatedAt: timestamp,
     deletedAt: null,
@@ -210,6 +211,7 @@ describe("IndexedDB entity/outbox atomicity", () => {
       id: "atomic-group-failure",
       name: "テストグループ",
       status: "active" as const,
+      statusUpdatedAt: timestamp,
       createdAt: timestamp,
       updatedAt: timestamp,
       deletedAt: null,
@@ -271,6 +273,27 @@ describe("IndexedDB entity/outbox atomicity", () => {
     expect(await listGroups()).toContainEqual(expect.objectContaining({ id: trip.id }));
   });
 
+  it("keeps a rename from changing the archived status version", async () => {
+    const trip = group("status-version-rename");
+    await saveGroup(trip);
+    await setGroupStatus(trip.id, "archived");
+    const archived = await getGroup(trip.id);
+    if (!archived) throw new Error("archived group was not stored");
+
+    await saveGroup({
+      ...archived,
+      name: "名前だけ変更",
+      updatedAt: new Date(Date.parse(archived.updatedAt) + 1000).toISOString(),
+    });
+    const renamed = await getGroup(trip.id);
+    expect(renamed).toMatchObject({
+      name: "名前だけ変更",
+      status: "archived",
+      statusUpdatedAt: archived.statusUpdatedAt,
+    });
+    expect(renamed!.updatedAt > archived.updatedAt).toBe(true);
+  });
+
   it("clears a selection when archive and stale settings arrive in separate pulls", async () => {
     const trip = group("remote-archive-trip");
     const settings = { id: "local" as const, currentGroupId: trip.id, createdAt: trip.createdAt, updatedAt: trip.updatedAt };
@@ -278,7 +301,7 @@ describe("IndexedDB entity/outbox atomicity", () => {
     await saveSettings(settings);
     const updatedAt = new Date(Date.parse(trip.updatedAt) + 1000).toISOString();
     const before = await listOutbox();
-    await applyRemoteChanges([{ type: "GROUP_UPSERT", entityId: trip.id, payload: { ...trip, status: "archived", updatedAt } }], "a", await getSyncState());
+    await applyRemoteChanges([{ type: "GROUP_UPSERT", entityId: trip.id, payload: { ...trip, status: "archived", updatedAt, statusUpdatedAt: updatedAt } }], "a", await getSyncState());
     expect((await getSettings())?.currentGroupId).toBeNull();
     await applyRemoteChanges([{ type: "SETTINGS_UPSERT", entityId: "local", payload: { ...settings, updatedAt } }], "b", await getSyncState());
     expect((await getSettings())?.currentGroupId).toBeNull();

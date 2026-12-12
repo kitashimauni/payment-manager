@@ -267,7 +267,7 @@ export function importPaymentBackup(data: PaymentExportData) {
     let applied = 0;
     let skipped = 0;
     const requests = [
-      ...data.groups.map((group) => ({ storeName: "groups" as const, value: group, upsert: "GROUP_UPSERT" as const, deleted: "GROUP_DELETE" as const })),
+      ...data.groups.map((group) => ({ storeName: "groups" as const, value: normalizeGroup(group), upsert: "GROUP_UPSERT" as const, deleted: "GROUP_DELETE" as const })),
       ...data.categories.map((category) => ({ storeName: "categories" as const, value: category, upsert: "CATEGORY_UPSERT" as const, deleted: "CATEGORY_DELETE" as const })),
       ...data.paymentMethods.map((method) => ({ storeName: "paymentMethods" as const, value: method, upsert: "PAYMENT_METHOD_UPSERT" as const, deleted: undefined })),
       ...(data.recurringPayments ?? []).map((rule) => ({ storeName: "recurringPayments" as const, value: rule, upsert: "RECURRING_UPSERT" as const, deleted: "RECURRING_DELETE" as const })),
@@ -590,8 +590,17 @@ export function removeCategory(id: string) {
   });
 }
 
+/** Old IndexedDB rows predate the independent group status version. */
+function normalizeGroup(group: Group): Group {
+  return typeof group.statusUpdatedAt === "string"
+    ? group
+    : { ...group, statusUpdatedAt: group.updatedAt };
+}
+
 export async function listAllGroups() {
-  const groups = (await getAll<Group>("groups")).filter((group) => !group.deletedAt);
+  const groups = (await getAll<Group>("groups"))
+    .filter((group) => !group.deletedAt)
+    .map(normalizeGroup);
   return groups.sort((a, b) => a.name.localeCompare(b.name, "ja"));
 }
 
@@ -611,7 +620,11 @@ export function setGroupStatus(id: string, status: Group["status"]) {
         const settings = current.result as UserSettings | undefined;
         const changes: LocalDataChange[] = [];
         if (group.status !== status) {
-          const updated = { ...group, status, updatedAt: nextTimestamp([group]) };
+          const timestamp = nextTimestamp([group]);
+          // Move the name version and status version together so remote
+          // clients see the transition, while keeping the status itself
+          // independently orderable against concurrent renames.
+          const updated = { ...normalizeGroup(group), status, updatedAt: timestamp, statusUpdatedAt: timestamp };
           groups.put(updated);
           addOutboxOperation(transaction, "GROUP_UPSERT", id, updated);
           changes.push({ kind: "groups", entityId: id, source: "local" });
@@ -632,11 +645,11 @@ export function setGroupStatus(id: string, status: Group["status"]) {
 }
 
 export function getGroup(id: string) {
-  return get<Group>("groups", id);
+  return get<Group>("groups", id).then((group) => group ? normalizeGroup(group) : undefined);
 }
 
 export function saveGroup(group: Group) {
-  return saveWithOutbox("groups", "GROUP_UPSERT", group);
+  return saveWithOutbox("groups", "GROUP_UPSERT", normalizeGroup(group));
 }
 
 export function removeGroup(id: string) {
@@ -663,6 +676,7 @@ export function removeGroup(id: string) {
         }
 
         const timestamp = now();
+        const groupTimestamp = nextTimestamp([normalizeGroup(group)]);
         payments
           .filter((payment) => payment.groupId === id && !payment.deletedAt)
           .forEach((payment) => {
@@ -681,7 +695,7 @@ export function removeGroup(id: string) {
             changes.push({ kind: "recurringPayments", entityId: rule.id, source: "local" });
           });
 
-        const deleted = { ...group, status: "archived" as const, deletedAt: timestamp, updatedAt: timestamp };
+        const deleted = { ...normalizeGroup(group), status: "archived" as const, deletedAt: groupTimestamp, updatedAt: groupTimestamp, statusUpdatedAt: groupTimestamp };
         transaction.objectStore("groups").put(deleted);
         addOutboxOperation(transaction, "GROUP_DELETE", id, deleted);
         changes.push({ kind: "groups", entityId: id, source: "local" });
@@ -734,8 +748,11 @@ function comparePaymentMethods(a: PaymentMethod, b: PaymentMethod) {
   return a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
 }
 
-function nextTimestamp(records: { updatedAt: string }[]) {
-  const latest = Math.max(0, ...records.map((record) => Date.parse(record.updatedAt) || 0));
+function nextTimestamp(records: { updatedAt: string; statusUpdatedAt?: string }[]) {
+  const latest = Math.max(0, ...records.flatMap((record) => [
+    Date.parse(record.updatedAt) || 0,
+    record.statusUpdatedAt ? Date.parse(record.statusUpdatedAt) || 0 : 0,
+  ]));
   return new Date(Math.max(Date.now(), latest + 1)).toISOString();
 }
 

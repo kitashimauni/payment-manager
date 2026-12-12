@@ -134,14 +134,20 @@ function groupChange(type: "GROUP_UPSERT" | "GROUP_DELETE", entityId: string, va
   }
   const name = stringValue(payload.name, "change.payload.name", 80);
   if (name.trim().length === 0) throw new SyncResponseValidationError("change.payload.name must not be blank");
+  const timestampsValue = timestamps(payload, "change.payload");
   return {
     type,
     entityId,
     payload: {
-      ...timestamps(payload, "change.payload"),
+      ...timestampsValue,
       id: stringValue(payload.id, "change.payload.id"),
       name,
       status,
+      // Servers predating status versioning only knew `updatedAt`; using it
+      // preserves their name-vs-status ordering without inventing a new one.
+      statusUpdatedAt: payload.statusUpdatedAt === undefined
+        ? timestampsValue.updatedAt
+        : isoDate(payload.statusUpdatedAt, "change.payload.statusUpdatedAt"),
     },
   };
 }

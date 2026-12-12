@@ -164,12 +164,17 @@ function parseGroup(value: unknown, index: number): Group {
   if (!isRecord(value)) throw new Error(`groups[${index}]が正しくありません。`);
   const status = value.status;
   if (status !== "active" && status !== "archived") throw new Error(`groups[${index}].statusが正しくありません。`);
+  const updatedAt = timestamp(value, "updatedAt", `groups[${index}].updatedAt`);
   return {
     id: requiredString(value, "id", `groups[${index}].id`, 200),
     name: requiredString(value, "name", `groups[${index}].name`, 80),
     status,
+    // Backups created before status versioning used `updatedAt` for both.
+    statusUpdatedAt: value.statusUpdatedAt === undefined
+      ? updatedAt
+      : timestamp(value, "statusUpdatedAt", `groups[${index}].statusUpdatedAt`),
     createdAt: timestamp(value, "createdAt", `groups[${index}].createdAt`),
-    updatedAt: timestamp(value, "updatedAt", `groups[${index}].updatedAt`),
+    updatedAt,
     deletedAt: nullableTimestamp(value, "deletedAt", `groups[${index}].deletedAt`),
   };
 }
@@ -215,12 +220,14 @@ function parseLegacyEntities(payments: PaymentExportRecord[], exportedAt: string
       if (current && current.name !== name) {
         throw new Error(`payments[${index}].groupNameが同じgroupIdで一致しません。`);
       }
+      const updatedAt = current ? latestTimestamp(current.updatedAt, payment.updatedAt) : payment.updatedAt;
       groups.set(payment.groupId, {
         id: payment.groupId,
         name,
         status: "active",
         createdAt: current ? earliestTimestamp(current.createdAt, payment.createdAt) : payment.createdAt,
-        updatedAt: current ? latestTimestamp(current.updatedAt, payment.updatedAt) : payment.updatedAt,
+        updatedAt,
+        statusUpdatedAt: updatedAt,
         deletedAt: null,
       });
     }

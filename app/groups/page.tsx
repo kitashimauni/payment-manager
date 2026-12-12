@@ -37,7 +37,7 @@ export default function GroupsPage() {
     const cleanName = name.trim();
     if (!cleanName) return;
     const timestamp = now();
-    await saveGroup({ id: uuid(), name: cleanName, status: "active", createdAt: timestamp, updatedAt: timestamp, deletedAt: null });
+    await saveGroup({ id: uuid(), name: cleanName, status: "active", statusUpdatedAt: timestamp, createdAt: timestamp, updatedAt: timestamp, deletedAt: null });
     setName("");
     await refresh();
   }

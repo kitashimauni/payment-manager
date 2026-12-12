@@ -53,6 +53,11 @@ export type GroupPushPayload = TimestampPayload & {
   id: string;
   name: string;
   status: "active" | "archived";
+  /**
+   * Optional for pre-status-version clients. Omission means the operation is a
+   * name-only update and must not change the server's status.
+   */
+  statusUpdatedAt?: string;
 };
 
 export type PaymentMethodPushPayload = TimestampPayload & {
@@ -244,6 +249,9 @@ function groupPayload(value: unknown): GroupPushPayload {
     id: stringValue(payload.id, "payload.id"),
     name: stringValue(payload.name, "payload.name", 80),
     status,
+    ...(payload.statusUpdatedAt === undefined
+      ? {}
+      : { statusUpdatedAt: isoDate(payload.statusUpdatedAt, "payload.statusUpdatedAt") }),
   } satisfies GroupPushPayload;
   if (result.name.trim().length === 0) {
     throw new PushValidationError("payload.name must not be blank");
