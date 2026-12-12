@@ -272,18 +272,35 @@ export function importPaymentBackup(data: PaymentExportData) {
       ...data.paymentMethods.map((method) => ({ storeName: "paymentMethods" as const, value: method, upsert: "PAYMENT_METHOD_UPSERT" as const, deleted: undefined })),
       ...(data.recurringPayments ?? []).map((rule) => ({ storeName: "recurringPayments" as const, value: rule, upsert: "RECURRING_UPSERT" as const, deleted: "RECURRING_DELETE" as const })),
       ...data.payments.map((payment) => ({ storeName: "payments" as const, value: normalizePayment(payment), upsert: "PAYMENT_UPSERT" as const, deleted: "PAYMENT_DELETE" as const })),
-      ...(data.settings ? [{ storeName: "settings" as const, value: data.settings, upsert: "SETTINGS_UPSERT" as const, deleted: undefined }] : []),
     ];
 
-    if (requests.length === 0) {
-      complete({ applied, skipped });
-      return;
-    }
+    // Resolve settings against the groups that actually won the import's LWW merge.
+    const finishSettings = () => {
+      const request = transaction.objectStore("settings").get("local");
+      request.onsuccess = () => {
+        const current = request.result as UserSettings | undefined;
+        const incoming = data.settings && isNewerImport(data.settings, current) ? data.settings : null;
+        if (data.settings) {
+          if (incoming) applied += 1;
+          else skipped += 1;
+        }
+        const settings = incoming ?? current;
+        if (!settings) return complete({ applied, skipped });
+        resolveCurrentGroup(transaction, settings, (resolved) => {
+          if (incoming || resolved !== current) {
+            writeSettings(transaction, resolved);
+            changes.push({ kind: "settings", entityId: resolved.id, source: "local" });
+          }
+          complete({ applied, skipped });
+        }, fail);
+      };
+    };
+    if (requests.length === 0) return finishSettings();
 
     let pending = requests.length;
     const finishRequest = () => {
       pending -= 1;
-      if (pending === 0) complete({ applied, skipped });
+      if (pending === 0) finishSettings();
     };
 
     requests.forEach(({ storeName, value, upsert, deleted }) => {
@@ -310,7 +327,7 @@ export function importPaymentBackup(data: PaymentExportData) {
       request.onerror = () => fail(request.error ?? new Error("Import lookup failed"));
     });
   }).then((result) => {
-    if (result.applied > 0) {
+    if (changes.length > 0) {
       notifyOutboxChanged();
       changes.forEach(notifyLocalDataChanged);
     }
@@ -573,9 +590,45 @@ export function removeCategory(id: string) {
   });
 }
 
-export async function listGroups() {
-  const groups = (await getAll<Group>("groups")).filter((group) => !group.deletedAt && group.status === "active");
+export async function listAllGroups() {
+  const groups = (await getAll<Group>("groups")).filter((group) => !group.deletedAt);
   return groups.sort((a, b) => a.name.localeCompare(b.name, "ja"));
+}
+
+export async function listGroups() {
+  return (await listAllGroups()).filter((group) => group.status === "active");
+}
+
+export function setGroupStatus(id: string, status: Group["status"]) {
+  return runWriteTransaction<LocalDataChange[]>(["groups", "settings", "outbox"], (transaction, complete, fail) => {
+    const groups = transaction.objectStore("groups");
+    const request = groups.get(id);
+    const current = transaction.objectStore("settings").get("local");
+    current.onsuccess = () => {
+      try {
+        const group = request.result as Group | undefined;
+        if (!group || group.deletedAt) throw new Error("グループが見つかりません。");
+        const settings = current.result as UserSettings | undefined;
+        const changes: LocalDataChange[] = [];
+        if (group.status !== status) {
+          const updated = { ...group, status, updatedAt: nextTimestamp([group]) };
+          groups.put(updated);
+          addOutboxOperation(transaction, "GROUP_UPSERT", id, updated);
+          changes.push({ kind: "groups", entityId: id, source: "local" });
+        }
+        if (status === "archived" && settings?.currentGroupId === id) {
+          writeSettings(transaction, clearCurrentGroup(settings));
+          changes.push({ kind: "settings", entityId: settings.id, source: "local" });
+        }
+        complete(changes);
+      } catch (cause) {
+        fail(cause);
+      }
+    };
+  }).then((changes) => {
+    if (changes.length) notifyOutboxChanged();
+    changes.forEach(notifyLocalDataChanged);
+  });
 }
 
 export function getGroup(id: string) {
@@ -634,10 +687,8 @@ export function removeGroup(id: string) {
         changes.push({ kind: "groups", entityId: id, source: "local" });
 
         if (settings?.currentGroupId === id) {
-          const updatedSettings = { ...settings, currentGroupId: null, updatedAt: timestamp };
-          transaction.objectStore("settings").put(updatedSettings);
-          addOutboxOperation(transaction, "SETTINGS_UPSERT", updatedSettings.id, updatedSettings);
-          changes.push({ kind: "settings", entityId: updatedSettings.id, source: "local" });
+          writeSettings(transaction, clearCurrentGroup(settings));
+          changes.push({ kind: "settings", entityId: settings.id, source: "local" });
         }
         complete(changes);
       } catch (cause) {
@@ -683,8 +734,8 @@ function comparePaymentMethods(a: PaymentMethod, b: PaymentMethod) {
   return a.sortOrder - b.sortOrder || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
 }
 
-function nextPaymentMethodTimestamp(methods: PaymentMethod[]) {
-  const latest = Math.max(0, ...methods.map((method) => Date.parse(method.updatedAt) || 0));
+function nextTimestamp(records: { updatedAt: string }[]) {
+  const latest = Math.max(0, ...records.map((record) => Date.parse(record.updatedAt) || 0));
   return new Date(Math.max(Date.now(), latest + 1)).toISOString();
 }
 
@@ -838,7 +889,7 @@ export function addPaymentMethod(name: string) {
     request.onsuccess = () => {
       try {
         const methods = request.result as PaymentMethod[];
-        const timestamp = nextPaymentMethodTimestamp(methods);
+        const timestamp = nextTimestamp(methods);
         const saved: PaymentMethod = {
           id: uuid(), name: cleanName, sortOrder: Math.max(-1, ...methods.map((method) => method.sortOrder)) + 1,
           isActive: true, createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
@@ -862,7 +913,7 @@ export function renamePaymentMethod(id: string, name: string) {
   if (!cleanName || cleanName.length > 40) return Promise.reject(new Error("支払い方法名は1〜40文字で入力してください。"));
   return updateStoredPaymentMethod(id, (current, all) => current.name === cleanName
     ? current
-    : { ...current, name: cleanName, updatedAt: nextPaymentMethodTimestamp(all) });
+    : { ...current, name: cleanName, updatedAt: nextTimestamp(all) });
 }
 
 export function setPaymentMethodActive(id: string, isActive: boolean) {
@@ -871,7 +922,7 @@ export function setPaymentMethodActive(id: string, isActive: boolean) {
     : {
       ...current, isActive, deletedAt: null,
       sortOrder: isActive ? Math.max(-1, ...all.map((method) => method.sortOrder)) + 1 : current.sortOrder,
-      updatedAt: nextPaymentMethodTimestamp(all),
+      updatedAt: nextTimestamp(all),
     });
 }
 
@@ -893,7 +944,7 @@ export function movePaymentMethod(id: string, direction: -1 | 1) {
         }
         [active[index], active[targetIndex]] = [active[targetIndex], active[index]];
         const ordered = [...active, ...all.filter((method) => !method.isActive || method.deletedAt)];
-        const timestamp = nextPaymentMethodTimestamp(all);
+        const timestamp = nextTimestamp(all);
         const changed = ordered.flatMap((method, sortOrder) => method.sortOrder === sortOrder
           ? []
           : [{ ...method, sortOrder, updatedAt: timestamp }]);
@@ -925,8 +976,38 @@ export async function getSettings() {
   return get<UserSettings>("settings", "local");
 }
 
+function clearCurrentGroup(settings: UserSettings): UserSettings {
+  return { ...settings, currentGroupId: null, updatedAt: nextTimestamp([settings]) };
+}
+
+function writeSettings(transaction: IDBTransaction, settings: UserSettings) {
+  transaction.objectStore("settings").put(settings);
+  addOutboxOperation(transaction, "SETTINGS_UPSERT", settings.id, settings);
+}
+
+function resolveCurrentGroup(transaction: IDBTransaction, settings: UserSettings, done: (value: UserSettings) => void, fail: (cause: unknown) => void) {
+  const request = transaction.objectStore("groups").get(settings.currentGroupId ?? "");
+  request.onsuccess = () => {
+    try {
+      const group = request.result as Group | undefined;
+      done(settings.currentGroupId && (!group || group.deletedAt || group.status !== "active") ? clearCurrentGroup(settings) : settings);
+    } catch (cause) {
+      fail(cause);
+    }
+  };
+}
+
 export function saveSettings(settings: UserSettings) {
-  return saveWithOutbox("settings", "SETTINGS_UPSERT", settings);
+  return runWriteTransaction<UserSettings>(["groups", "settings", "outbox"], (transaction, complete, fail) => {
+    resolveCurrentGroup(transaction, settings, (resolved) => {
+      writeSettings(transaction, resolved);
+      complete(resolved);
+    }, fail);
+  }).then((saved) => {
+    notifyOutboxChanged();
+    notifyLocalDataChanged({ kind: "settings", entityId: saved.id, source: "local" });
+    return saved;
+  });
 }
 
 export function listOutbox() {
@@ -1085,6 +1166,17 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
             }
           }
 
+          // A group and its settings can arrive in different sync pages.
+          const selected = localByKey.get("settings:local") as UserSettings | undefined;
+          if (selected?.currentGroupId) {
+            const group = localByKey.get(`group:${selected.currentGroupId}`) as Group | undefined;
+            if (group && (group.deletedAt || group.status === "archived")) {
+              transaction.objectStore("settings").put({ ...selected, currentGroupId: null });
+              if (!appliedKeys.has("settings:local")) {
+                applied.push({ kind: "settings", entityId: selected.id, source: "remote" });
+              }
+            }
+          }
           transaction.objectStore("syncState").put({
             ...(storedSyncState ?? baseSyncState),
             id: "default",

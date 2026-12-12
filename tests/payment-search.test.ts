@@ -3,6 +3,7 @@ import {
   ALL_FILTER,
   DEFAULT_PAYMENT_SEARCH_FILTERS,
   filterPayments,
+  groupVisiblePaymentsByDay,
   isPaymentVisible,
   isPaymentAmountFilterValid,
   isPaymentSearchActive,
@@ -30,6 +31,23 @@ function payment(id: string, overrides: Partial<Payment> = {}): Payment {
 }
 
 describe("payment history search", () => {
+  it("totals only matching rows by local day and omits hidden-only days", () => {
+    const evening = payment("evening", { paidAt: new Date(2026, 8, 1, 23, 59).toISOString(), amount: 400 });
+    const morning = payment("morning", { paidAt: new Date(2026, 8, 1, 9).toISOString(), amount: 700 });
+    const midnight = payment("midnight", { paidAt: new Date(2026, 8, 2).toISOString(), amount: 200, isSecret: true });
+    const payments = [
+      morning, evening, midnight,
+      payment("hidden", { paidAt: morning.paidAt, amount: 250, isSecret: true }),
+      payment("excluded", { paidAt: morning.paidAt, amount: 1000 }),
+      payment("deleted", { paidAt: morning.paidAt, amount: 500, deletedAt: evening.paidAt }),
+    ];
+    const filters = { ...DEFAULT_PAYMENT_SEARCH_FILTERS, maxAmount: "900" };
+    const visible = groupVisiblePaymentsByDay(filterPayments(payments, filters));
+    expect(visible).toMatchObject([{ items: [evening, morning], total: 1100 }]);
+    const revealed = groupVisiblePaymentsByDay(filterPayments(payments, filters, { includeSecrets: true }));
+    expect(revealed.map((day) => day.total)).toEqual([200, 1350]);
+  });
+
   it("filters categories independently from groups, including unclassified and secrets", () => {
     const payments = [
       payment("trip-food", { groupId: "trip", categoryId: "food" }),

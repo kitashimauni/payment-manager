@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState, type ChangeEvent } from "react";
-import { bulkUpdatePayments, listCategories, listGroups, listPaymentMethods, listPayments, seedDefaultData, subscribeToLocalDataChanges, type PaymentBulkUpdate } from "@/lib/db";
+import { bulkUpdatePayments, listCategories, listAllGroups, listPaymentMethods, listPayments, seedDefaultData, subscribeToLocalDataChanges, type PaymentBulkUpdate } from "@/lib/db";
 import { formatYen } from "@/lib/format";
 import type { Category, Group, Payment, PaymentMethod } from "@/lib/types";
 import { PaymentDateHeading, PaymentList } from "@/components/payment-list";
@@ -9,6 +9,7 @@ import {
   ALL_FILTER,
   DEFAULT_PAYMENT_SEARCH_FILTERS,
   filterPayments,
+  groupVisiblePaymentsByDay,
   isPaymentSearchActive,
   isPaymentAmountFilterValid,
   NO_GROUP_FILTER,
@@ -47,7 +48,7 @@ export default function PaymentsPage() {
 
   async function refresh() {
     await seedDefaultData();
-    const [nextPayments, nextGroups, nextMethods, nextCategories] = await Promise.all([listPayments(), listGroups(), listPaymentMethods(true), listCategories(true)]);
+    const [nextPayments, nextGroups, nextMethods, nextCategories] = await Promise.all([listPayments(), listAllGroups(), listPaymentMethods(true), listCategories(true)]);
     setPayments(nextPayments);
     setGroups(nextGroups);
     setMethods(nextMethods);
@@ -108,14 +109,7 @@ export default function PaymentsPage() {
   const hasIncompleteCustomPeriod = summaryPeriodMode === "custom" && (!summaryPeriod.fromDate || !summaryPeriod.toDate);
   const hasReversedCustomPeriod = summaryPeriodMode === "custom" && summaryPeriod.fromDate > summaryPeriod.toDate;
 
-  const grouped = useMemo(() => {
-    const map = new Map<string, Payment[]>();
-    filtered.forEach((payment) => {
-      const key = new Date(payment.paidAt).toLocaleDateString("ja-JP");
-      map.set(key, [...(map.get(key) ?? []), payment]);
-    });
-    return Array.from(map.entries());
-  }, [filtered]);
+  const grouped = useMemo(() => groupVisiblePaymentsByDay(filtered), [filtered]);
 
   const selectedVisibleIds = useMemo(() => filtered.filter((payment) => selectedPaymentIds.has(payment.id)).map((payment) => payment.id), [filtered, selectedPaymentIds]);
 
@@ -235,7 +229,7 @@ export default function PaymentsPage() {
             <select id="payment-search-group" className="select-input" value={filters.groupId} onChange={(event) => updateFilter("groupId", event.target.value)}>
               <option value={ALL_FILTER}>すべて</option>
               <option value={NO_GROUP_FILTER}>グループなし</option>
-              {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
+              {groups.map((group) => <option key={group.id} value={group.id}>{group.name}{group.status === "archived" ? "（アーカイブ済み）" : ""}</option>)}
             </select>
           </label>
           <label className="field" htmlFor="payment-search-method">
@@ -265,7 +259,7 @@ export default function PaymentsPage() {
           <select className="select-input bulk-action-input" aria-label="グループを一括変更" defaultValue="" onChange={(event) => void updateGroup(event)} disabled={selectedVisibleIds.length === 0 || bulkBusy}>
             <option value="">グループを変更…</option>
             <option value={NO_GROUP_FILTER}>グループなし</option>
-            {groups.map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
+            {groups.filter((group) => group.status === "active").map((group) => <option key={group.id} value={group.id}>{group.name}</option>)}
           </select>
           <select className="select-input bulk-action-input" aria-label="支払い方法を一括変更" defaultValue="" onChange={(event) => void updatePaymentMethod(event)} disabled={selectedVisibleIds.length === 0 || bulkBusy}>
             <option value="">支払い方法を変更…</option>
@@ -283,7 +277,7 @@ export default function PaymentsPage() {
       </section>
       <section className="panel summary-panel" aria-labelledby="payment-summary-heading">
         <div className="panel-heading summary-panel-heading">
-          <div><h2 id="payment-summary-heading">支払い集計</h2><p className="helper-text summary-description">期間ごとの支出と内訳を確認できます。</p><p className="helper-text secret-help">集計はシークレット支払いを含む全件が対象です。非表示の支払いが合計額・件数・内訳から推測される場合があります。</p></div>
+          <div><h2 id="payment-summary-heading">支払い集計</h2><p className="helper-text summary-description">日別の合計には、履歴に表示中の支払いだけを含めます。</p><p className="helper-text secret-help">期間集計はシークレット支払いを含む全件が対象です。非表示の支払いが合計額・件数・内訳から推測される場合があります。</p></div>
         </div>
         <div className="filter-bar summary-period-switcher" role="group" aria-label="集計期間">
           {([["current", "今月"], ["previous", "前月"], ["custom", "任意期間"]] as const).map(([mode, label]) => <button key={mode} className={summaryPeriodMode === mode ? "filter-chip active" : "filter-chip"} type="button" aria-pressed={summaryPeriodMode === mode} onClick={() => setSummaryPeriodMode(mode)}>{label}</button>)}
@@ -305,9 +299,9 @@ export default function PaymentsPage() {
           </div>
         </>}
       </section>
-      {loading ? <div className="loading-state">履歴を読み込んでいます…</div> : grouped.length === 0 ? <div className="panel"><div className="empty-state">この条件の支払いはありません。</div></div> : grouped.map(([date, items]) => (
+      {loading ? <div className="loading-state">履歴を読み込んでいます…</div> : grouped.length === 0 ? <div className="panel"><div className="empty-state">この条件の支払いはありません。</div></div> : grouped.map(({ date, items, total }) => (
         <section className="history-section" key={date}>
-          <PaymentDateHeading value={items[0].paidAt} />
+          <PaymentDateHeading value={items[0].paidAt} total={total} />
           <PaymentList payments={items} paymentMethods={methods} groups={groups} categories={categories} selectable selectedPaymentIds={selectedPaymentIds} onTogglePayment={togglePaymentSelection} />
         </section>
       ))}

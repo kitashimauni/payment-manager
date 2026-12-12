@@ -4,7 +4,7 @@ import { FormEvent, useEffect, useMemo, useState } from "react";
 import {
   getSettings,
   listCategories,
-  listGroups,
+  listAllGroups,
   listPaymentMethods,
   listPayments,
   now,
@@ -42,7 +42,7 @@ export default function HomePage() {
   const [error, setError] = useState("");
 
   const currentGroup = useMemo(
-    () => groups.find((group) => group.id === settings?.currentGroupId),
+    () => groups.find((group) => group.status === "active" && group.id === settings?.currentGroupId),
     [groups, settings?.currentGroupId],
   );
 
@@ -52,7 +52,7 @@ export default function HomePage() {
       const [nextMethods, nextDisplayMethods, nextGroups, nextCategories, nextSettings, nextPayments] = await Promise.all([
         listPaymentMethods(),
         listPaymentMethods(true),
-        listGroups(),
+        listAllGroups(),
         listCategories(true),
         getSettings(),
         listPayments(),
@@ -109,7 +109,7 @@ export default function HomePage() {
       amount: numericAmount,
       paymentMethodId: selectedMethodId,
       title,
-      currentGroupId: settings?.currentGroupId,
+      currentGroupId: currentGroup?.id,
       categoryId: selectedCategoryId || null,
       timestamp,
       isSecret,
@@ -144,12 +144,12 @@ export default function HomePage() {
             <span className="current-group-label">CURRENT GROUP</span>
             <select
               className="group-select"
-              value={settings?.currentGroupId ?? ""}
+              value={currentGroup?.id ?? ""}
               onChange={(event) => void changeCurrentGroup(event.target.value)}
               aria-label="Current Group"
             >
               <option value="">なし</option>
-              {groups.map((group) => <option value={group.id} key={group.id}>{group.name}</option>)}
+              {groups.filter((group) => group.status === "active").map((group) => <option value={group.id} key={group.id}>{group.name}</option>)}
             </select>
           </div>
 

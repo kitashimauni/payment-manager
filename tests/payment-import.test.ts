@@ -7,7 +7,7 @@ Object.defineProperty(globalThis, "window", { value: windowMock, configurable: t
 Object.defineProperty(globalThis, "navigator", { value: { onLine: true }, configurable: true });
 
 import { getCategory, getGroup, getPayment, getRecurringPayment, getSettings, importPaymentBackup, listCategories, listGroups, listOutbox, listPaymentMethods, listPayments, savePayment, subscribeToLocalDataChanges } from "../src/lib/db";
-import type { PaymentExportData } from "../src/lib/payment-export";
+import { buildPaymentExportData, serializePaymentExportJson, type PaymentExportData } from "../src/lib/payment-export";
 import { parsePaymentBackup } from "../src/lib/payment-import";
 import type { Category, Group, Payment, PaymentMethod, RecurringPayment, UserSettings } from "../src/lib/types";
 
@@ -291,6 +291,23 @@ describe("payment backup import", () => {
     expect(await getPayment(imported.id)).toBeUndefined();
     expect(await getGroup(rollbackGroup.id)).toBeUndefined();
     expect((await listOutbox()).some((entry) => entry.entityId === imported.id)).toBe(false);
+  });
+
+  it("round-trips archived groups and their references without reselecting them", async () => {
+    const archived: Group = { ...group, id: "archived-trip", status: "archived" };
+    const expense = payment("archived-expense", { groupId: archived.id });
+    const rule = { ...recurring, id: "archived-trip-rule", groupId: archived.id };
+    const staleSelection = { ...settings, currentGroupId: archived.id, updatedAt: "2030-01-01T00:00:00.000Z" };
+    const exported = buildPaymentExportData([expense], [archived], [paymentMethod], staleSelection, timestamp, [category], [rule]);
+    const parsed = parsePaymentBackup(JSON.parse(serializePaymentExportJson(exported)));
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.data.payments[0].groupName).toBe(archived.name);
+    await importPaymentBackup(parsed.data);
+    expect(await getGroup(archived.id)).toEqual(archived);
+    expect((await getPayment(expense.id))?.groupId).toBe(archived.id);
+    expect((await getRecurringPayment(rule.id))?.groupId).toBe(archived.id);
+    expect((await getSettings())?.currentGroupId).toBeNull();
+    expect(await listOutbox()).toContainEqual(expect.objectContaining({ type: "SETTINGS_UPSERT", payload: await getSettings() }));
   });
 
   it("imports archived rules and deleted recurring-payment tombstones", async () => {

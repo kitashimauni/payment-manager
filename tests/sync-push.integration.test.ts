@@ -134,6 +134,40 @@ integrationDescribe("authenticated sync push", () => {
     expect(settings).toMatchObject({ userId, currentGroupId: "group-1" });
   });
 
+  it("clears another device's current group on a group-only archive and corrects late selections", async () => {
+    const group = {
+      id: "create", type: "GROUP_UPSERT", entityId: "trip", createdAt: timestamp,
+      payload: { id: "trip", name: "旅行", status: "active", createdAt: timestamp, updatedAt: timestamp, deletedAt: null },
+    };
+    const select = {
+      id: "select", type: "SETTINGS_UPSERT", entityId: "local", createdAt: timestamp,
+      payload: { id: "local", currentGroupId: "trip", createdAt: timestamp, updatedAt: timestamp },
+    };
+    expect((await post(request([group, select]))).status).toBe(200);
+    const { nextCursor } = await (await pull(pullRequest())).json();
+    const archivedAt = "2026-09-06T00:01:00.000Z";
+    const archive = {
+      ...group, id: "archive", payload: { ...group.payload, status: "archived", updatedAt: archivedAt },
+    };
+    expect((await post(request([archive]))).status).toBe(200);
+    expect(await (await pull(pullRequest(nextCursor))).json()).toMatchObject({
+      changes: [
+        { type: "GROUP_UPSERT", payload: { status: "archived", deletedAt: null } },
+        { type: "SETTINGS_UPSERT", payload: { currentGroupId: null, updatedAt: archivedAt } },
+      ],
+    });
+
+    const late = {
+      ...select, id: "late", payload: { ...select.payload, updatedAt: "2026-09-06T00:02:00.000Z" },
+    };
+    expect(await (await post(request([late]))).json()).toMatchObject({
+      accepted: ["late"],
+      changes: [{ type: "SETTINGS_UPSERT", payload: { currentGroupId: null, updatedAt: late.payload.updatedAt } }],
+    });
+    const [settings] = await database.select().from(tables.userSettings).where(eq(tables.userSettings.userId, userId));
+    expect(settings.currentGroupId).toBeNull();
+  });
+
   it("persists secret flags, preserves them on legacy pushes, and includes them in pull", async () => {
     const method = {
       id: "secret-method-op", type: "PAYMENT_METHOD_UPSERT", entityId: "secret-method", createdAt: timestamp,
@@ -341,6 +375,19 @@ integrationDescribe("authenticated sync push", () => {
       expect(await deviceB.trySync(userId)).toBe("synced");
       expect(await deviceB.getCategory(category.id)).toEqual(archivedCategory);
       expect((await deviceB.getPayment(initialPayment.id))?.categoryId).toBe(category.id);
+
+      await deviceA.setGroupStatus(group.id, "archived");
+      expect(await deviceA.trySync(userId)).toBe("synced");
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      expect((await deviceB.getGroup(group.id))?.status).toBe("archived");
+      expect((await deviceB.getSettings())?.currentGroupId).toBeNull();
+      expect((await deviceB.getPayment(initialPayment.id))?.groupId).toBe(group.id);
+      await deviceB.setGroupStatus(group.id, "active");
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      expect(await deviceA.trySync(userId)).toBe("synced");
+      expect((await deviceA.getGroup(group.id))?.status).toBe("active");
+      expect((await deviceA.getSettings())?.currentGroupId).toBeNull();
+      expect((await deviceA.getPayment(initialPayment.id))?.groupId).toBe(group.id);
 
       const newerUpdate: Payment = {
         ...initialPayment,

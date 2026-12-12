@@ -113,6 +113,21 @@ integrationDescribe("recurring fixed-amount scheduler with PostgreSQL", () => {
     expect(after[1].amount).toBe(2500);
   });
 
+  it("omits an archived group only for newly recorded occurrences", async () => {
+    await sql`INSERT INTO groups (user_id, id, name) VALUES (${userId}, 'trip', '旅行')`;
+    await createRule("trip-rule");
+    await sql`UPDATE recurring_payments SET group_id = 'trip' WHERE user_id = ${userId} AND id = 'trip-rule'`;
+    await recordDueFixedPayments(sql, new Date("2026-01-31T09:00:00+09:00"), () => {}, userId);
+    await sql`UPDATE groups SET status = 'archived' WHERE user_id = ${userId} AND id = 'trip'`;
+    await recordDueFixedPayments(sql, new Date("2026-02-28T09:00:00+09:00"), () => {}, userId);
+    await sql`UPDATE groups SET status = 'active' WHERE user_id = ${userId} AND id = 'trip'`;
+    await recordDueFixedPayments(sql, clock, () => {}, userId);
+    const rows = await sql`
+      SELECT group_id FROM payments WHERE user_id = ${userId} ORDER BY recurring_occurrence_date
+    `;
+    expect(rows.map((row) => row.group_id)).toEqual(["trip", null, "trip"]);
+  });
+
   it("never auto-records variable/paused rules and honors end-date bounds", async () => {
     await createRule("short-fixed", { endDate: "2026-02-28" });
     await createRule("variable", { amountType: "variable", amount: null });

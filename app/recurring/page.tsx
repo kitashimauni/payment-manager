@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   getPayment,
   listCategories,
-  listGroups,
+  listAllGroups,
   listPaymentMethods,
   listPayments,
   listRecurringPayments,
@@ -101,7 +101,7 @@ export default function RecurringPage() {
         listRecurringPayments(true),
         listPayments(),
         listPaymentMethods(true),
-        listGroups(),
+        listAllGroups(),
         listCategories(true),
       ]);
       // A deleted generated Payment is still a processed occurrence. Checking
@@ -146,6 +146,8 @@ export default function RecurringPage() {
       .sort((left, right) => left.date.localeCompare(right.date) || left.rule.name.localeCompare(right.rule.name, "ja"));
   }, [handledOccurrenceIds, rules, today]);
 
+  const existing = rules.find((rule) => rule.id === editingId);
+  const selectableGroups = groups.filter((group) => group.status === "active" || group.id === existing?.groupId);
   const pendingVariable = due.filter((item) => item.rule.amountType === "variable");
   const pendingFixed = due.filter((item) => item.rule.amountType === "fixed");
   const recentFixed = payments
@@ -183,13 +185,12 @@ export default function RecurringPage() {
     if (!isCivilDate(draft.startDate) || (draft.endDate && !isCivilDate(draft.endDate)) || (draft.endDate && draft.endDate < draft.startDate)) {
       return setError("開始日・終了日の指定を確認してください。");
     }
-    if (draft.groupId && !groups.some((group) => group.id === draft.groupId)) {
-      return setError("削除済みのグループは新しい予定に指定できません。グループなしを選択してください。");
+    if (draft.groupId && !selectableGroups.some((group) => group.id === draft.groupId)) {
+      return setError("このグループは利用できません。グループを選び直してください。");
     }
     if (draft.categoryId && !categories.some((category) => category.id === draft.categoryId)) {
       return setError("カテゴリが見つかりません。");
     }
-    const existing = rules.find((rule) => rule.id === editingId);
     const timestamp = now();
     const rule: RecurringPayment = {
       id: existing?.id ?? uuid(),
@@ -258,7 +259,7 @@ export default function RecurringPage() {
         amount,
         paymentMethodId: item.rule.paymentMethodId,
         title: item.rule.name,
-        groupId: item.rule.groupId && groups.some((group) => group.id === item.rule.groupId) ? item.rule.groupId : null,
+        groupId: groups.find((group) => group.id === item.rule.groupId && group.status === "active")?.id ?? null,
         categoryId: item.rule.categoryId,
         isSecret: false,
         paidAt: new Date(`${item.date}T00:00:00.000+09:00`).toISOString(),
@@ -301,7 +302,7 @@ export default function RecurringPage() {
           <div><dt>周期</dt><dd>{frequencyNames[rule.frequency]}</dd></div>
           <div><dt>次回予定</dt><dd>{next ? formatDate(next) : rule.isActive && !rule.deletedAt ? "予定なし" : "停止中"}</dd></div>
           <div><dt>支払い方法</dt><dd>{method?.name ?? "不明"}{method && (!method.isActive || method.deletedAt) ? "（アーカイブ済み）" : ""}</dd></div>
-          <div><dt>グループ</dt><dd>{rule.groupId ? group?.name ?? "削除済み・新規記録はグループなし" : "なし"}</dd></div>
+          <div><dt>グループ</dt><dd>{rule.groupId ? group?.name ?? "削除済み・新規記録はグループなし" : "なし"}{group?.status === "archived" ? "（アーカイブ済み・新規記録はグループなし）" : ""}</dd></div>
           <div><dt>カテゴリ</dt><dd>{rule.categoryId ? category?.name ?? "不明" : "未分類"}</dd></div>
           <div><dt>開始・終了</dt><dd>{formatDate(rule.startDate)}〜{rule.endDate ? formatDate(rule.endDate) : "終了なし"}</dd></div>
         </dl>
@@ -339,7 +340,7 @@ export default function RecurringPage() {
           <label className="field" htmlFor="recurring-frequency"><span className="field-label">周期</span><select id="recurring-frequency" className="select-input" value={draft.frequency} onChange={(event) => setField("frequency", event.target.value as RuleDraft["frequency"])} disabled={busy}><option value="weekly">毎週</option><option value="monthly">毎月</option><option value="yearly">毎年</option></select></label>
         </div>
         <div className="recurring-form-grid">
-          <label className="field" htmlFor="recurring-group"><span className="field-label">グループ（任意）</span><select id="recurring-group" className="select-input" value={draft.groupId} onChange={(event) => setField("groupId", event.target.value)} disabled={busy}><option value="">なし</option>{groups.map((group) => <option value={group.id} key={group.id}>{group.name}</option>)}{draft.groupId && !groups.some((group) => group.id === draft.groupId) ? <option value={draft.groupId}>削除済み（グループなしへ変更してください）</option> : null}</select></label>
+          <label className="field" htmlFor="recurring-group"><span className="field-label">グループ（任意）</span><select id="recurring-group" className="select-input" value={draft.groupId} onChange={(event) => setField("groupId", event.target.value)} disabled={busy}><option value="">なし</option>{selectableGroups.map((group) => <option value={group.id} key={group.id}>{group.name}{group.status === "archived" ? "（アーカイブ済み・新規記録はグループなし）" : ""}</option>)}{draft.groupId && !selectableGroups.some((group) => group.id === draft.groupId) ? <option value={draft.groupId}>利用不可（グループを選び直してください）</option> : null}</select></label>
           <label className="field" htmlFor="recurring-category"><span className="field-label">カテゴリ（任意）</span><select id="recurring-category" className="select-input" value={draft.categoryId} onChange={(event) => setField("categoryId", event.target.value)} disabled={busy}><option value="">未分類</option>{categories.filter((category) => category.isActive && !category.deletedAt || category.id === draft.categoryId).map((category) => <option value={category.id} key={category.id}>{category.name}{!category.isActive || category.deletedAt ? "（アーカイブ済み）" : ""}</option>)}</select></label>
         </div>
         <div className="recurring-form-grid">

@@ -203,11 +203,12 @@ export async function POST(request: Request) {
 
       const assertGroupOwned = async (groupId: string) => {
         const [group] = await transaction
-          .select({ id: groups.id })
+          .select({ status: groups.status, deletedAt: groups.deletedAt })
           .from(groups)
           .where(and(eq(groups.userId, userId), eq(groups.id, groupId)))
           .limit(1);
         if (!group) throw new PushRejectedError("group is not owned by the authenticated user");
+        return group;
       };
 
       const assertCategoryOwned = async (categoryId: string) => {
@@ -295,6 +296,15 @@ export async function POST(request: Request) {
             .limit(1);
           if (!current) throw new Error("group conflict row disappeared");
           staleChanges.push(groupChange(current));
+        } else if (payload.status === "archived" || payload.deletedAt !== null) {
+          // The archiving device may not know another device selected this group.
+          await transaction.update(userSettings)
+            .set({
+              currentGroupId: null,
+              updatedAt: sql`greatest(${userSettings.updatedAt}, ${payload.updatedAt}::timestamptz)`,
+              syncVersion: nextSyncVersion(),
+            })
+            .where(and(eq(userSettings.userId, userId), eq(userSettings.currentGroupId, payload.id)));
         }
       };
 
@@ -532,13 +542,15 @@ export async function POST(request: Request) {
       };
 
       const saveSettings = async (payload: SettingsPushPayload) => {
-        if (payload.currentGroupId !== null) await assertGroupOwned(payload.currentGroupId);
+        // An offline device may still be selecting a group archived since its last Pull.
+        const group = payload.currentGroupId === null ? null : await assertGroupOwned(payload.currentGroupId);
+        const currentGroupId = group?.status === "active" && !group.deletedAt ? payload.currentGroupId : null;
 
         const saved = await transaction
           .insert(userSettings)
           .values({
             userId,
-            currentGroupId: payload.currentGroupId,
+            currentGroupId,
             createdAt: date(payload.createdAt),
             updatedAt: date(payload.updatedAt),
             deletedAt: null,
@@ -547,13 +559,13 @@ export async function POST(request: Request) {
             target: userSettings.userId,
             where: sql`${userSettings.updatedAt} <= excluded.updated_at`,
             set: {
-              currentGroupId: payload.currentGroupId,
+              currentGroupId,
               updatedAt: date(payload.updatedAt),
               deletedAt: null,
               syncVersion: nextSyncVersion(),
             },
           })
-          .returning({ userId: userSettings.userId });
+          .returning();
         if (saved.length === 0) {
           const [current] = await transaction
             .select()
@@ -562,6 +574,8 @@ export async function POST(request: Request) {
             .limit(1);
           if (!current) throw new Error("settings conflict row disappeared");
           staleChanges.push(settingsChange(current));
+        } else if (currentGroupId !== payload.currentGroupId) {
+          staleChanges.push(settingsChange(saved[0]));
         }
       };
 
