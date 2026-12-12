@@ -261,6 +261,48 @@ function isNewerImport<T extends { updatedAt: string }>(incoming: T, current: T 
   return !current || new Date(incoming.updatedAt).getTime() > new Date(current.updatedAt).getTime();
 }
 
+/**
+ * Group backup import must merge name and status independently, mirroring the
+ * server. A newer rename in an old backup must not revert an archive whose
+ * `statusUpdatedAt` is newer, and vice versa for an explicit restore.
+ */
+function mergeImportedGroup(incoming: Group, current: Group | undefined): Group | null {
+  if (!current) return incoming;
+  const base = normalizeGroup(current);
+  const incomingNameAt = new Date(incoming.updatedAt).getTime();
+  const currentNameAt = new Date(base.updatedAt).getTime();
+  const incomingStatusAt = new Date(incoming.statusUpdatedAt).getTime();
+  const currentStatusAt = new Date(base.statusUpdatedAt).getTime();
+  const nameWins = incomingNameAt > currentNameAt;
+  const statusWins = incomingStatusAt > currentStatusAt;
+
+  const updatedAt = new Date(Math.max(
+    currentNameAt,
+    nameWins ? incomingNameAt : 0,
+    statusWins ? incomingStatusAt : 0,
+  )).toISOString();
+  const next: Group = {
+    id: base.id,
+    name: nameWins ? incoming.name : base.name,
+    status: statusWins ? incoming.status : base.status,
+    statusUpdatedAt: new Date(Math.max(
+      currentStatusAt,
+      statusWins ? incomingStatusAt : 0,
+    )).toISOString(),
+    createdAt: Date.parse(base.createdAt) <= Date.parse(incoming.createdAt) ? base.createdAt : incoming.createdAt,
+    updatedAt,
+    deletedAt: statusWins ? incoming.deletedAt : base.deletedAt,
+  };
+
+  const changed = next.name !== base.name ||
+    next.status !== base.status ||
+    next.statusUpdatedAt !== base.statusUpdatedAt ||
+    next.createdAt !== base.createdAt ||
+    next.updatedAt !== base.updatedAt ||
+    next.deletedAt !== base.deletedAt;
+  return changed ? next : null;
+}
+
 export function importPaymentBackup(data: PaymentExportData) {
   const changes: LocalDataChange[] = [];
   return runWriteTransaction<PaymentImportResult>(["groups", "categories", "paymentMethods", "recurringPayments", "payments", "settings", "outbox"], (transaction, complete, fail) => {
@@ -308,6 +350,20 @@ export function importPaymentBackup(data: PaymentExportData) {
       request.onsuccess = () => {
         try {
           const current = request.result as typeof value | undefined;
+          if (storeName === "groups") {
+            const merged = mergeImportedGroup(value as Group, current as Group | undefined);
+            if (!merged) {
+              skipped += 1;
+              finishRequest();
+              return;
+            }
+            transaction.objectStore(storeName).put(merged);
+            addOutboxOperation(transaction, merged.deletedAt ? deleted : upsert, merged.id, merged);
+            changes.push({ kind: storeName, entityId: merged.id, source: "local" });
+            applied += 1;
+            finishRequest();
+            return;
+          }
           if (!isNewerImport(value, current)) {
             skipped += 1;
             finishRequest();

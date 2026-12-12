@@ -315,6 +315,60 @@ describe("payment backup import", () => {
     expect(await listOutbox()).toContainEqual(expect.objectContaining({ type: "SETTINGS_UPSERT", payload: await getSettings() }));
   });
 
+  it("merges an imported rename without reverting a locally archived group", async () => {
+    const groupId = "merge-archived-group";
+    const archivedAt = "2026-09-09T12:10:00.000Z";
+    const renamedAt = "2026-09-09T12:20:00.000Z";
+    const importGroup = (value: Group) => importPaymentBackup(backup({
+      groups: [value], payments: [], categories: [], paymentMethods: [], settings: null,
+    }));
+
+    expect(await importGroup({
+      ...group, id: groupId, name: "アーカイブ済み", status: "archived",
+      updatedAt: archivedAt, statusUpdatedAt: archivedAt,
+    })).toEqual({ applied: 1, skipped: 0 });
+
+    // Device B renamed from its old active snapshot. Its name version is
+    // newer, but its status version predates the local archive.
+    expect(await importGroup({
+      ...group, id: groupId, name: "旧端末の名前", status: "active",
+      updatedAt: renamedAt, statusUpdatedAt: timestamp,
+    })).toEqual({ applied: 1, skipped: 0 });
+
+    expect(await getGroup(groupId)).toMatchObject({
+      name: "旧端末の名前", status: "archived",
+      updatedAt: renamedAt, statusUpdatedAt: archivedAt, deletedAt: null,
+    });
+  });
+
+  it("keeps an explicit local restore when an older archived backup is imported", async () => {
+    const groupId = "merge-restored-group";
+    const restoredAt = "2026-09-09T12:10:00.000Z";
+    const importedAt = "2026-09-09T12:20:00.000Z";
+    const oldArchiveAt = "2026-09-09T12:00:00.000Z";
+    const oldDeletedAt = "2026-09-09T12:05:00.000Z";
+    const importGroup = (value: Group) => importPaymentBackup(backup({
+      groups: [value], payments: [], categories: [], paymentMethods: [], settings: null,
+    }));
+
+    expect(await importGroup({
+      ...group, id: groupId, name: "再表示後", status: "active",
+      updatedAt: restoredAt, statusUpdatedAt: restoredAt,
+    })).toEqual({ applied: 1, skipped: 0 });
+
+    // The imported backup was made before the restore. Its newer name still
+    // applies, but the stale archive/deletion must not undo the restore.
+    expect(await importGroup({
+      ...group, id: groupId, name: "古いアーカイブ", status: "archived",
+      updatedAt: importedAt, statusUpdatedAt: oldArchiveAt, deletedAt: oldDeletedAt,
+    })).toEqual({ applied: 1, skipped: 0 });
+
+    expect(await getGroup(groupId)).toMatchObject({
+      name: "古いアーカイブ", status: "active",
+      updatedAt: importedAt, statusUpdatedAt: restoredAt, deletedAt: null,
+    });
+  });
+
   it("imports archived rules and deleted recurring-payment tombstones", async () => {
     const isolatedGroup = { ...group, id: "recurring-import-group" };
     const isolatedCategory = { ...category, id: "recurring-import-category" };
