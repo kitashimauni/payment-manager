@@ -649,7 +649,7 @@ export function getGroup(id: string) {
 }
 
 export function saveGroup(group: Group) {
-  return saveWithOutbox("groups", "GROUP_UPSERT", normalizeGroup(group));
+  return saveWithOutbox("groups", "GROUP_UPSERT", group);
 }
 
 export function removeGroup(id: string) {

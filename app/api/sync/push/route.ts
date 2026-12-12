@@ -351,7 +351,16 @@ export async function POST(request: Request) {
           nameTimestamp.getTime() !== effective.updatedAt.getTime() ||
           (payload.statusUpdatedAt !== undefined &&
             date(payload.statusUpdatedAt).getTime() !== effective.statusUpdatedAt.getTime());
-        if (lostValues) staleChanges.push(groupChange(effective));
+        if (lostValues) {
+          if (!changed) {
+            // The merge changed nothing, but the pusher still needs a durable
+            // Pull record if applying the Push response fails.
+            await transaction.update(groups)
+              .set({ syncVersion: nextSyncVersion() })
+              .where(and(eq(groups.userId, userId), eq(groups.id, payload.id)));
+          }
+          staleChanges.push(groupChange(effective));
+        }
       };
 
       const clearSelectedGroup = async (groupId: string, updatedAt: Date) => {

@@ -185,6 +185,12 @@ integrationDescribe("authenticated sync push", () => {
     expect((await post(request([push("status-archive", {
       ...group, status: "archived", updatedAt: archiveAt, statusUpdatedAt: archiveAt,
     })]))).status).toBe(200);
+    const archivePull = await pull(pullRequest());
+    const archivePullBody = (await archivePull.json()) as {
+      changes: Array<{ entityId: string; payload: { statusUpdatedAt?: string } }>;
+    };
+    expect(archivePullBody.changes.find((change) => change.entityId === group.id)?.payload.statusUpdatedAt)
+      .toBe(archiveAt);
 
     // Device B renamed while offline using its old active snapshot. Its name
     // version is newer, but its status version predates the archive.
@@ -209,13 +215,89 @@ integrationDescribe("authenticated sync push", () => {
       statusUpdatedAt: new Date(archiveAt), updatedAt: new Date(renameAt),
     });
 
+    // A pre-status-version rename is name-only even though it still carries
+    // the stale active status, and the server returns the archived state.
+    const legacyRenameAt = "2026-09-06T00:02:30.000Z";
+    const { statusUpdatedAt: _statusUpdatedAt, ...legacyGroup } = group;
+    const legacyRename = await post(request([{
+      id: "status-legacy-rename", type: "GROUP_UPSERT", entityId: group.id, createdAt,
+      payload: { ...legacyGroup, name: "旅行（旧端末2）", status: "active", updatedAt: legacyRenameAt },
+    }]));
+    expect(legacyRename.status).toBe(200);
+    expect(await legacyRename.json()).toMatchObject({
+      accepted: ["status-legacy-rename"],
+      changes: [{
+        type: "GROUP_UPSERT", entityId: group.id,
+        payload: {
+          name: "旅行（旧端末2）", status: "archived",
+          updatedAt: legacyRenameAt, statusUpdatedAt: archiveAt,
+        },
+      }],
+    });
+    const [afterLegacyRename] = await database.select().from(tables.groups)
+      .where(and(eq(tables.groups.userId, userId), eq(tables.groups.id, group.id)));
+    expect(afterLegacyRename).toMatchObject({
+      name: "旅行（旧端末2）", status: "archived", statusUpdatedAt: new Date(archiveAt),
+    });
+
     // Only a status transition newer than the archive can restore it.
     expect((await post(request([push("status-restore", {
-      ...group, name: "旅行（旧端末）", status: "active", updatedAt: restoreAt, statusUpdatedAt: restoreAt,
+      ...group, name: "旅行（旧端末2）", status: "active", updatedAt: restoreAt, statusUpdatedAt: restoreAt,
     })]))).status).toBe(200);
     const [restored] = await database.select().from(tables.groups)
       .where(and(eq(tables.groups.userId, userId), eq(tables.groups.id, group.id)));
     expect(restored).toMatchObject({ status: "active", statusUpdatedAt: new Date(restoreAt) });
+  });
+
+  it("keeps a deleted group deleted when stale and legacy renames arrive", async () => {
+    const createdAt = timestamp;
+    const deletedAt = "2026-09-06T00:01:00.000Z";
+    const renameAt = "2026-09-06T00:02:00.000Z";
+    const legacyRenameAt = "2026-09-06T00:03:00.000Z";
+    const group: Group = {
+      id: "deleted-status-group", name: "旅行", status: "active",
+      createdAt, updatedAt: createdAt, statusUpdatedAt: createdAt, deletedAt: null,
+    };
+    const upsert = (id: string, payload: Record<string, unknown>) => ({
+      id, type: "GROUP_UPSERT", entityId: group.id, createdAt, payload,
+    });
+
+    expect((await post(request([upsert("deleted-create", group)]))).status).toBe(200);
+    expect((await post(request([{
+      id: "deleted-delete", type: "GROUP_DELETE", entityId: group.id, createdAt,
+      payload: {
+        ...group, status: "archived", updatedAt: deletedAt, statusUpdatedAt: deletedAt, deletedAt,
+      },
+    }]))).status).toBe(200);
+
+    const staleRename = await post(request([upsert("deleted-stale-rename", {
+      ...group, name: "旅行（旧端末）", status: "active", updatedAt: renameAt, statusUpdatedAt: createdAt, deletedAt: null,
+    })]));
+    expect(staleRename.status).toBe(200);
+    expect(await staleRename.json()).toMatchObject({
+      changes: [{
+        type: "GROUP_DELETE", entityId: group.id,
+        payload: { name: "旅行（旧端末）", status: "archived", deletedAt },
+      }],
+    });
+
+    const legacyRename = await post(request([upsert("deleted-legacy-rename", {
+      ...group, name: "旅行（旧端末2）", status: "active", updatedAt: legacyRenameAt, deletedAt: null,
+    })]));
+    expect(legacyRename.status).toBe(200);
+    expect(await legacyRename.json()).toMatchObject({
+      changes: [{
+        type: "GROUP_DELETE", entityId: group.id,
+        payload: { name: "旅行（旧端末2）", status: "archived", deletedAt },
+      }],
+    });
+
+    const [stored] = await database.select().from(tables.groups)
+      .where(and(eq(tables.groups.userId, userId), eq(tables.groups.id, group.id)));
+    expect(stored).toMatchObject({
+      name: "旅行（旧端末2）", status: "archived", statusUpdatedAt: new Date(deletedAt),
+    });
+    expect(stored.deletedAt?.toISOString()).toBe(deletedAt);
   });
 
   it("keeps new payments out of archived groups without losing historical links", async () => {
@@ -239,6 +321,12 @@ integrationDescribe("authenticated sync push", () => {
       }),
       push("archived-group-history-op", "PAYMENT_UPSERT", "historical-payment",
         paymentPayload("historical-payment", methodId, groupId)),
+      push("archived-group-history-rule-op", "RECURRING_UPSERT", "historical-rule", {
+        id: "historical-rule", name: "宿泊費", amount: 5000, amountType: "fixed",
+        paymentMethodId: methodId, groupId, categoryId: null,
+        startDate: "2026-09-01", endDate: null, frequency: "monthly", isActive: true,
+        createdAt: activeAt, updatedAt: activeAt, deletedAt: null,
+      }),
     ]))).status).toBe(200);
 
     expect((await post(request([
@@ -286,6 +374,19 @@ integrationDescribe("authenticated sync push", () => {
     const [newRule] = await database.select().from(tables.recurringPayments)
       .where(and(eq(tables.recurringPayments.userId, userId), eq(tables.recurringPayments.id, "stale-new-rule")));
     expect(newRule.groupId).toBeNull();
+
+    // Editing a rule that already belonged to the group keeps its history.
+    expect((await post(request([
+      push("archived-group-history-rule-update-op", "RECURRING_UPSERT", "historical-rule", {
+        id: "historical-rule", name: "宿泊費（変更）", amount: 5000, amountType: "fixed",
+        paymentMethodId: methodId, groupId, categoryId: null,
+        startDate: "2026-09-01", endDate: null, frequency: "monthly", isActive: true,
+        createdAt: activeAt, updatedAt: laterAt, deletedAt: null,
+      }),
+    ]))).status).toBe(200);
+    const [historicalRule] = await database.select().from(tables.recurringPayments)
+      .where(and(eq(tables.recurringPayments.userId, userId), eq(tables.recurringPayments.id, "historical-rule")));
+    expect(historicalRule).toMatchObject({ groupId, name: "宿泊費（変更）" });
 
     // Editing a payment that already belonged to the group keeps its history.
     expect((await post(request([
@@ -528,17 +629,30 @@ integrationDescribe("authenticated sync push", () => {
         deletedAt: null,
       };
       expect((await deviceB.getGroup(group.id))?.status).toBe("active");
+      const archivedGroup = await deviceA.getGroup(group.id);
+      if (!archivedGroup) throw new Error("device A group was not stored");
+      const offlineGroup = await deviceB.getGroup(group.id);
+      if (!offlineGroup) throw new Error("device B group was not stored");
+      await deviceB.saveGroup({
+        ...offlineGroup,
+        name: "2クライアント旅行（旧端末）",
+        updatedAt: new Date(Date.parse(archivedGroup.updatedAt) + 1000).toISOString(),
+      });
       await deviceB.savePayment(offlineLinkedPayment);
 
       expect(await deviceB.trySync(userId)).toBe("synced");
-      expect((await deviceB.getGroup(group.id))?.status).toBe("archived");
+      expect(await deviceB.getGroup(group.id)).toMatchObject({
+        name: "2クライアント旅行（旧端末）", status: "archived",
+      });
       expect((await deviceB.getSettings())?.currentGroupId).toBeNull();
       expect((await deviceB.getPayment(initialPayment.id))?.groupId).toBe(group.id);
       expect((await deviceB.getPayment(offlineLinkedPayment.id))?.groupId).toBeNull();
       await deviceB.setGroupStatus(group.id, "active");
       expect(await deviceB.trySync(userId)).toBe("synced");
       expect(await deviceA.trySync(userId)).toBe("synced");
-      expect((await deviceA.getGroup(group.id))?.status).toBe("active");
+      expect(await deviceA.getGroup(group.id)).toMatchObject({
+        name: "2クライアント旅行（旧端末）", status: "active",
+      });
       expect((await deviceA.getSettings())?.currentGroupId).toBeNull();
       expect((await deviceA.getPayment(initialPayment.id))?.groupId).toBe(group.id);
       expect((await deviceA.getPayment(offlineLinkedPayment.id))?.groupId).toBeNull();

@@ -113,6 +113,31 @@ describe("authenticated push payload validation", () => {
     expect(() => parsePushRequest({ operations: [operation({ id: "bad-category-active", type: "CATEGORY_DELETE", entityId: "category-1", payload: { ...category, isActive: "true" } })] })).toThrow("payload.isActive must be a boolean");
   });
 
+  it("validates the optional group status version", () => {
+    const group = {
+      id: "group-1", name: "旅行", status: "active",
+      createdAt: timestamp, updatedAt: timestamp, statusUpdatedAt: timestamp, deletedAt: null,
+    };
+    const parsed = parsePushRequest({ operations: [
+      operation({ id: "group-operation", type: "GROUP_UPSERT", entityId: "group-1", payload: group }),
+    ] }).operations[0];
+    expect(parsed).toMatchObject({ type: "GROUP_UPSERT", payload: { statusUpdatedAt: timestamp } });
+
+    const { statusUpdatedAt: _statusUpdatedAt, ...legacyGroup } = group;
+    const legacy = parsePushRequest({ operations: [
+      operation({ id: "legacy-group-operation", type: "GROUP_UPSERT", entityId: "group-1", payload: legacyGroup }),
+    ] }).operations[0];
+    if (legacy.type !== "GROUP_UPSERT") throw new Error("expected a group upsert");
+    expect(legacy.payload.statusUpdatedAt).toBeUndefined();
+
+    expect(() => parsePushRequest({ operations: [
+      operation({
+        id: "bad-group-operation", type: "GROUP_UPSERT", entityId: "group-1",
+        payload: { ...group, statusUpdatedAt: "not-a-date" },
+      }),
+    ] })).toThrow("payload.statusUpdatedAt");
+  });
+
   it("validates recurring rules, calendar dates, and the linked occurrence pair", () => {
     const rule = {
       id: "rule-1", name: "毎月の会費", amount: 1200, amountType: "fixed",
