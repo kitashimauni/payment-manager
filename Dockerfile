@@ -28,10 +28,15 @@ CMD ["pnpm", "db:migrate"]
 # free recurrence calculation module directly; Next.js is not required here.
 FROM deps AS scheduler
 
-COPY src/lib/recurring.ts ./src/lib/recurring.ts
-COPY src/lib/types.ts ./src/lib/types.ts
-COPY src/server/recurring ./src/server/recurring
-COPY scripts/run-recurring-scheduler.mjs ./scripts/run-recurring-scheduler.mjs
+COPY --chown=node:node src/lib/recurring.ts ./src/lib/recurring.ts
+COPY --chown=node:node src/lib/types.ts ./src/lib/types.ts
+COPY --chown=node:node src/server/recurring ./src/server/recurring
+COPY --chown=node:node scripts/run-recurring-scheduler.mjs ./scripts/run-recurring-scheduler.mjs
+# deploy.sh uses umask 077; COPY can preserve restrictive source modes.
+# Include implicit parent directories, which may still be owned by root.
+RUN chown -R node:node /app/src /app/scripts \
+    && find /app/src /app/scripts -type d -exec chmod 0700 {} + \
+    && find /app/src /app/scripts -type f -exec chmod 0600 {} +
 ENV NODE_ENV=production
 USER node
 CMD ["node", "scripts/run-recurring-scheduler.mjs"]
