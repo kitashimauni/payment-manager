@@ -45,7 +45,7 @@ export type RecurrencePushPayload = TimestampPayload & {
   name: string;
   amount: number | null;
   amountType: "fixed" | "variable";
-  recordingMode: "automatic" | "confirm";
+  recordingMode?: "automatic" | "confirm";
   paymentMethodId: string;
   groupId: string | null;
   categoryId: string | null;
@@ -246,10 +246,8 @@ function recurrencePayload(value: unknown): RecurrencePushPayload {
   if (payload.amountType !== "fixed" && payload.amountType !== "variable") {
     throw new PushValidationError("payload.amountType must be fixed or variable");
   }
-  const recordingMode = payload.recordingMode === undefined
-    ? payload.amountType === "variable" ? "confirm" : "automatic"
-    : payload.recordingMode;
-  if (recordingMode !== "automatic" && recordingMode !== "confirm") {
+  const recordingMode = payload.recordingMode;
+  if (recordingMode !== undefined && recordingMode !== "automatic" && recordingMode !== "confirm") {
     throw new PushValidationError("payload.recordingMode must be automatic or confirm");
   }
   if (payload.amountType === "variable" && recordingMode === "automatic") {
@@ -273,7 +271,7 @@ function recurrencePayload(value: unknown): RecurrencePushPayload {
     name,
     amount,
     amountType: payload.amountType,
-    recordingMode,
+    ...(recordingMode === undefined ? {} : { recordingMode }),
     paymentMethodId: stringValue(payload.paymentMethodId, "payload.paymentMethodId"),
     groupId: nullableString(payload.groupId, "payload.groupId"),
     categoryId: nullableString(payload.categoryId, "payload.categoryId"),

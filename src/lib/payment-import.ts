@@ -1,7 +1,7 @@
 import type { PaymentExportData, PaymentExportRecord } from "./payment-export";
 import { defaultPaymentMethodName } from "./default-payment-methods";
 import { MAX_PRESET_ITEMS } from "./payment-preset";
-import { defaultRecordingMode, occurrencesThrough, recurringOccurrenceSkipId } from "./recurring";
+import { defaultRecordingMode, recurringOccurrenceSkipId } from "./recurring";
 import type { Category, Group, Payment, PaymentMethod, PaymentPreset, RecurringOccurrenceSkip, RecurringPayment, UserSettings } from "./types";
 
 type ImportRecord = Record<string, unknown>;
@@ -355,7 +355,11 @@ export function parsePaymentBackup(value: unknown): PaymentImportParseResult {
     const categories = schemaVersion >= 2 ? arrayValue(value, "categories", "categories").map(parseCategory) : [];
     const recurringPayments = schemaVersion >= 3 ? arrayValue(value, "recurringPayments", "recurringPayments").map(parseRecurringPayment) : [];
     const recurringOccurrenceSkips = schemaVersion >= 4 && hasOwn(value, "recurringOccurrenceSkips")
-      ? arrayValue(value, "recurringOccurrenceSkips", "recurringOccurrenceSkips").map(parseRecurringOccurrenceSkip)
+      ? arrayValue(value, "recurringOccurrenceSkips", "recurringOccurrenceSkips").map(parseRecurringOccurrenceSkip).map((skip) => (
+        skip.isSkipped && payments.some((payment) => payment.id === `recurring:${skip.recurringPaymentId}:${skip.occurrenceDate}`)
+          ? { ...skip, isSkipped: false }
+          : skip
+      ))
       : [];
     const paymentPresets = schemaVersion >= 4 ? arrayValue(value, "paymentPresets", "paymentPresets").map(parsePaymentPreset) : [];
     const paymentMethods = legacyEntities?.paymentMethods ?? arrayValue(value, "paymentMethods", "paymentMethods").map(parsePaymentMethod);
@@ -376,15 +380,10 @@ export function parsePaymentBackup(value: unknown): PaymentImportParseResult {
 
     const recurringById = new Map(recurringPayments.map((rule) => [rule.id, rule]));
     recurringOccurrenceSkips.forEach((skip, index) => {
-      const rule = recurringById.get(skip.recurringPaymentId);
-      if (!rule) throw new Error(`recurringOccurrenceSkips[${index}]のrecurringPaymentIdが存在しません。`);
-      let scheduled = false;
-      try {
-        scheduled = occurrencesThrough(rule, skip.occurrenceDate, skip.occurrenceDate).includes(skip.occurrenceDate);
-      } catch {
-        scheduled = false;
+      if (!skip.isSkipped) return;
+      if (!recurringById.has(skip.recurringPaymentId)) {
+        throw new Error(`recurringOccurrenceSkips[${index}]のrecurringPaymentIdが存在しません。`);
       }
-      if (!scheduled) throw new Error(`recurringOccurrenceSkips[${index}]の予定日がルールと一致しません。`);
     });
 
     paymentPresets.forEach((preset, index) => {

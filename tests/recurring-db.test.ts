@@ -86,6 +86,13 @@ describe("recurring IndexedDB / outbox / server pull", () => {
     expect((await listOutbox()).some((entry) => entry.entityId === payment.id)).toBe(false);
   });
 
+  it("normalizes legacy or invalid variable rules to confirmation mode", async () => {
+    await saveRecurringPayment({
+      ...rule, id: "variable-normalize", amountType: "variable", amount: null, recordingMode: "automatic",
+    });
+    expect(await getRecurringPayment("variable-normalize")).toMatchObject({ amountType: "variable", recordingMode: "confirm" });
+  });
+
   it("persists skip and unskip state with deterministic IDs and outbox entries", async () => {
     const id = "recurring-skip:recurring-local-test:2026-04-30";
     const skipped = await setRecurringOccurrenceSkipped(rule.id, "2026-04-30", true);
@@ -98,6 +105,18 @@ describe("recurring IndexedDB / outbox / server pull", () => {
     expect(unskipped).toMatchObject({ id, isSkipped: false });
     expect(await listRecurringOccurrenceSkips()).not.toContainEqual(expect.objectContaining({ id }));
     expect(await listRecurringOccurrenceSkips(true)).toContainEqual(expect.objectContaining({ id, isSkipped: false }));
+
+    await setRecurringOccurrenceSkipped(rule.id, "2026-04-30", true);
+    const occurrencePayment = createPayment({
+      id: recurringPaymentId(rule.id, "2026-04-30"), amount: 90000, paymentMethodId: rule.paymentMethodId,
+      currentGroupId: null, categoryId: rule.categoryId, recurringPaymentId: rule.id, recurringOccurrenceDate: "2026-04-30",
+      title: rule.name, timestamp: "2026-04-30T00:00:00.000Z",
+    });
+    await savePayment(occurrencePayment);
+    expect(await getRecurringOccurrenceSkip(id)).toMatchObject({ isSkipped: false });
+    expect((await listOutbox()).some((entry) => entry.type === "RECURRING_SKIP_UPSERT" && entry.entityId === id)).toBe(true);
+    expect(await setRecurringOccurrenceSkipped(rule.id, "2026-04-30", true)).toBeUndefined();
+    expect(await getRecurringOccurrenceSkip(id)).toMatchObject({ isSkipped: false });
   });
 
   it("never revives a recurring tombstone and accepts authoritative deletions despite newer offline edits", async () => {

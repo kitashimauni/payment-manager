@@ -382,12 +382,44 @@ export function importPaymentBackup(data: PaymentExportData) {
         }, fail);
       };
     };
-    if (requests.length === 0) return finishSettings();
 
     let pending = requests.length;
+    let skipsResolved = false;
+    const finishAll = () => {
+      if (skipsResolved) return;
+      skipsResolved = true;
+      const skipsRequest = transaction.objectStore("recurringOccurrenceSkips").getAll();
+      const paymentsRequest = transaction.objectStore("payments").getAll();
+      let pendingReads = 2;
+      let skips: RecurringOccurrenceSkip[] = [];
+      let importedPayments: Payment[] = [];
+      const finishRead = () => {
+        pendingReads -= 1;
+        if (pendingReads > 0) return;
+        try {
+          const paymentIds = new Set(importedPayments.map((payment) => payment.id));
+          skips
+            .filter((skip) => skip.isSkipped && paymentIds.has(`recurring:${skip.recurringPaymentId}:${skip.occurrenceDate}`))
+            .forEach((skip) => {
+              const updated = { ...skip, isSkipped: false, updatedAt: nextTimestamp([skip]) };
+              transaction.objectStore("recurringOccurrenceSkips").put(updated);
+              addOutboxOperation(transaction, "RECURRING_SKIP_UPSERT", skip.id, updated);
+              changes.push({ kind: "recurringOccurrenceSkips", entityId: skip.id, source: "local" });
+            });
+          finishSettings();
+        } catch (cause) {
+          fail(cause);
+        }
+      };
+      skipsRequest.onsuccess = () => { skips = skipsRequest.result as RecurringOccurrenceSkip[]; finishRead(); };
+      skipsRequest.onerror = () => fail(skipsRequest.error ?? new Error("Recurring skip lookup failed"));
+      paymentsRequest.onsuccess = () => { importedPayments = paymentsRequest.result as Payment[]; finishRead(); };
+      paymentsRequest.onerror = () => fail(paymentsRequest.error ?? new Error("Payment lookup failed"));
+    };
+    if (requests.length === 0) return finishAll();
     const finishRequest = () => {
       pending -= 1;
-      if (pending === 0) finishSettings();
+      if (pending === 0) finishAll();
     };
 
     requests.forEach(({ storeName, value, upsert, deleted }) => {
@@ -508,7 +540,8 @@ export function savePayment(payment: Payment) {
 
   // A recurring occurrence's deterministic ID may be submitted by multiple
   // tabs. Never overwrite another record or resurrect a logically deleted one.
-  return runWriteTransaction<Payment>(["payments", "outbox"], (transaction, complete, fail) => {
+  let clearedSkipId: string | undefined;
+  return runWriteTransaction<Payment>(["payments", "recurringOccurrenceSkips", "outbox"], (transaction, complete, fail) => {
     const request = transaction.objectStore("payments").get(normalized.id);
     request.onsuccess = () => {
       try {
@@ -519,9 +552,28 @@ export function savePayment(payment: Payment) {
           (Boolean(previous.deletedAt) && !normalized.deletedAt))) {
           throw new Error("この予定回はすでに記録済みです。履歴を確認してください。");
         }
-        transaction.objectStore("payments").put(normalized);
-        addOutboxOperation(transaction, normalized.deletedAt ? "PAYMENT_DELETE" : "PAYMENT_UPSERT", normalized.id, normalized);
-        complete(normalized);
+        const finish = () => {
+          transaction.objectStore("payments").put(normalized);
+          addOutboxOperation(transaction, normalized.deletedAt ? "PAYMENT_DELETE" : "PAYMENT_UPSERT", normalized.id, normalized);
+          complete(normalized);
+        };
+        const skipId = recurringOccurrenceSkipId(normalized.recurringPaymentId!, normalized.recurringOccurrenceDate!);
+        const skipRequest = transaction.objectStore("recurringOccurrenceSkips").get(skipId);
+        skipRequest.onsuccess = () => {
+          try {
+            const skip = skipRequest.result as RecurringOccurrenceSkip | undefined;
+            if (skip?.isSkipped) {
+              const updated = { ...skip, isSkipped: false, updatedAt: nextTimestamp([skip]), deletedAt: null };
+              transaction.objectStore("recurringOccurrenceSkips").put(updated);
+              addOutboxOperation(transaction, "RECURRING_SKIP_UPSERT", skipId, updated);
+              clearedSkipId = skipId;
+            }
+            finish();
+          } catch (cause) {
+            fail(cause);
+          }
+        };
+        skipRequest.onerror = () => fail(skipRequest.error ?? new Error("Recurring skip lookup failed"));
       } catch (cause) {
         fail(cause);
       }
@@ -530,6 +582,7 @@ export function savePayment(payment: Payment) {
   }).then((saved) => {
     notifyOutboxChanged();
     notifyLocalDataChanged({ kind: "payments", entityId: saved.id, source: "local" });
+    if (clearedSkipId) notifyLocalDataChanged({ kind: "recurringOccurrenceSkips", entityId: clearedSkipId, source: "local" });
     return saved;
   });
 }
@@ -631,9 +684,12 @@ export function saveCategory(category: Category) {
 
 /** Archived rules remain synced; previous occurrence links are never erased. */
 function normalizeRecurringPayment(rule: RecurringPayment): RecurringPayment {
-  return rule.recordingMode === "automatic" || rule.recordingMode === "confirm"
-    ? rule
-    : { ...rule, recordingMode: defaultRecordingMode(rule.amountType) };
+  const recordingMode = rule.recordingMode === "automatic" || rule.recordingMode === "confirm"
+    ? rule.recordingMode
+    : defaultRecordingMode(rule.amountType);
+  return rule.amountType === "variable"
+    ? { ...rule, recordingMode: "confirm" }
+    : { ...rule, recordingMode };
 }
 
 export async function listRecurringPayments(includeArchived = false) {
@@ -693,38 +749,54 @@ export function getRecurringOccurrenceSkip(id: string) {
 
 export function setRecurringOccurrenceSkipped(ruleId: string, occurrenceDate: string, isSkipped: boolean) {
   const id = recurringOccurrenceSkipId(ruleId, occurrenceDate);
-  return runWriteTransaction<RecurringOccurrenceSkip | undefined>(["recurringOccurrenceSkips", "outbox"], (transaction, complete, fail) => {
+  return runWriteTransaction<RecurringOccurrenceSkip | undefined>(["recurringOccurrenceSkips", "payments", "outbox"], (transaction, complete, fail) => {
     const store = transaction.objectStore("recurringOccurrenceSkips");
     const request = store.get(id);
     request.onsuccess = () => {
-      try {
-        const current = request.result as RecurringOccurrenceSkip | undefined;
-        if (!current && !isSkipped) {
+      const apply = () => {
+        try {
+          const current = request.result as RecurringOccurrenceSkip | undefined;
+          if (!current && !isSkipped) {
+            complete(undefined);
+            return;
+          }
+          if (current?.isSkipped === isSkipped) {
+            complete(current);
+            return;
+          }
+          const timestamp = current ? nextTimestamp([current]) : now();
+          const saved: RecurringOccurrenceSkip = current
+            ? { ...current, isSkipped, updatedAt: timestamp, deletedAt: null }
+            : {
+              id,
+              recurringPaymentId: ruleId,
+              occurrenceDate,
+              isSkipped: true,
+              createdAt: timestamp,
+              updatedAt: timestamp,
+              deletedAt: null,
+            };
+          store.put(saved);
+          addOutboxOperation(transaction, "RECURRING_SKIP_UPSERT", id, saved);
+          complete(saved);
+        } catch (cause) {
+          fail(cause);
+        }
+      };
+      if (!isSkipped) {
+        apply();
+        return;
+      }
+      // A recorded Payment is authoritative; never hide it with a stale skip.
+      const paymentRequest = transaction.objectStore("payments").get(recurringPaymentId(ruleId, occurrenceDate));
+      paymentRequest.onsuccess = () => {
+        if (paymentRequest.result) {
           complete(undefined);
           return;
         }
-        if (current?.isSkipped === isSkipped) {
-          complete(current);
-          return;
-        }
-        const timestamp = current ? nextTimestamp([current]) : now();
-        const saved: RecurringOccurrenceSkip = current
-          ? { ...current, isSkipped, updatedAt: timestamp, deletedAt: null }
-          : {
-            id,
-            recurringPaymentId: ruleId,
-            occurrenceDate,
-            isSkipped: true,
-            createdAt: timestamp,
-            updatedAt: timestamp,
-            deletedAt: null,
-          };
-        store.put(saved);
-        addOutboxOperation(transaction, "RECURRING_SKIP_UPSERT", id, saved);
-        complete(saved);
-      } catch (cause) {
-        fail(cause);
-      }
+        apply();
+      };
+      paymentRequest.onerror = () => fail(paymentRequest.error ?? new Error("Recurring payment lookup failed"));
     };
     request.onerror = () => fail(request.error ?? new Error("Recurring skip lookup failed"));
   }).then((saved) => {

@@ -57,7 +57,7 @@ export function PaymentExport({ payments, groups, categories, paymentMethods, re
         <button className="secondary-button" type="button" onClick={() => exportFile("csv")} disabled={availableCsvCount === 0}>CSVをダウンロード</button>
         <button className="secondary-button" type="button" onClick={() => exportFile("json")} disabled={!hasJsonData}>JSONをダウンロード</button>
       </div>
-      <p className="helper-text export-note">JSONはシークレットを含む未削除の支払い全件、カテゴリ{categories.length}件、定期ルール{recurringPayments.length}件、プリセット{paymentPresets.length}件、予定回スキップ{recurringOccurrenceSkips.length}件をバックアップします。再生成防止のため削除済みの定期支払い記録{recurringTombstoneCount}件も保持します。CSVにはカテゴリと定期ルールの参照ID・予定日が含まれますが、削除済みの記録は含みません。シークレットは表示上の非表示であり、暗号化やアクセス制御ではありません。</p>
+      <p className="helper-text export-note">JSONはシークレットを含む未削除の支払い全件、カテゴリ{categories.length}件、定期ルール{recurringPayments.length}件、プリセット{paymentPresets.length}件、予定回スキップ状態{recurringOccurrenceSkips.length}件をバックアップします。再生成防止のため削除済みの定期支払い記録{recurringTombstoneCount}件も保持します。CSVにはカテゴリと定期ルールの参照ID・予定日が含まれますが、削除済みの記録は含みません。シークレットは表示上の非表示であり、暗号化やアクセス制御ではありません。</p>
       {message ? <p className="helper-text export-message" aria-live="polite">{message}</p> : null}
     </section>
   );

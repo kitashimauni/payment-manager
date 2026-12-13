@@ -673,6 +673,15 @@ integrationDescribe("authenticated sync push", () => {
     const [storedSkip] = await database.select().from(tables.recurringOccurrenceSkips)
       .where(and(eq(tables.recurringOccurrenceSkips.userId, userId), eq(tables.recurringOccurrenceSkips.id, skip.id)));
     expect(storedSkip.isSkipped).toBe(true);
+
+    // A skip queued before an offline schedule edit must never wedge the
+    // outbox. It is accepted even if the new schedule no longer contains it.
+    const offSchedule = {
+      ...skip, id: `recurring-skip:${rule.id}:2026-09-02`, occurrenceDate: "2026-09-02",
+    };
+    expect((await post(request([
+      push("off-schedule-skip-op", "RECURRING_SKIP_UPSERT", offSchedule.id, offSchedule),
+    ]))).status).toBe(200);
     const pulled = await pull(pullRequest());
     const pulledBody = (await pulled.json()) as { changes: Array<{ type: string; entityId: string }> };
     expect(pulledBody.changes).toContainEqual(expect.objectContaining({ type: "RECURRING_SKIP_UPSERT", entityId: skip.id }));
@@ -705,6 +714,18 @@ integrationDescribe("authenticated sync push", () => {
     expect(await lateSkip.json()).toMatchObject({
       changes: [expect.objectContaining({ type: "RECURRING_SKIP_UPSERT", payload: expect.objectContaining({ isSkipped: false }) })],
     });
+
+    // A pre-feature client omits recordingMode when renaming/resuming; the
+    // server must preserve the existing fixed+confirm mode.
+    const { recordingMode: _recordingMode, ...legacyRule } = rule;
+    expect((await post(request([
+      push("legacy-recurring-update", "RECURRING_UPSERT", rule.id, {
+        ...legacyRule, name: "通勤（旧端末）", updatedAt: "2026-09-06T00:07:00.000Z",
+      }),
+    ]))).status).toBe(200);
+    const [afterLegacyUpdate] = await database.select().from(tables.recurringPayments)
+      .where(and(eq(tables.recurringPayments.userId, userId), eq(tables.recurringPayments.id, rule.id)));
+    expect(afterLegacyUpdate).toMatchObject({ name: "通勤（旧端末）", recordingMode: "confirm" });
   });
 
   it("converges two independent IndexedDB clients through create, update, and delete conflicts", async () => {

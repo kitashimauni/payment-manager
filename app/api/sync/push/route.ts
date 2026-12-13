@@ -28,7 +28,7 @@ import {
   type SettingsPushPayload,
 } from "@/server/sync/push";
 import type { PullChange } from "@/server/sync/pull";
-import { occurrencesThrough, recurringOccurrenceSkipId, recurringPaymentId } from "@/lib/recurring";
+import { recurringOccurrenceSkipId, recurringPaymentId } from "@/lib/recurring";
 
 class PushRejectedError extends Error {
   constructor(message: string) {
@@ -618,6 +618,9 @@ export async function POST(request: Request) {
           }
         }
         if (payload.categoryId !== null) await assertCategoryOwned(payload.categoryId);
+        const recordingMode = payload.recordingMode ?? (
+          payload.amountType === "variable" ? "confirm" : existing?.recordingMode ?? "automatic"
+        );
         const saved = await transaction
           .insert(recurringPayments)
           .values({
@@ -626,7 +629,7 @@ export async function POST(request: Request) {
             name: payload.name,
             amount: payload.amount,
             amountType: payload.amountType,
-            recordingMode: payload.recordingMode,
+            recordingMode,
             paymentMethodId: payload.paymentMethodId,
             groupId,
             categoryId: payload.categoryId,
@@ -645,7 +648,7 @@ export async function POST(request: Request) {
               name: payload.name,
               amount: payload.amount,
               amountType: payload.amountType,
-              recordingMode: payload.recordingMode,
+              recordingMode,
               paymentMethodId: payload.paymentMethodId,
               groupId,
               categoryId: payload.categoryId,
@@ -674,18 +677,11 @@ export async function POST(request: Request) {
 
       const saveRecurringSkip = async (payload: RecurringSkipPushPayload) => {
         const [rule] = await transaction
-          .select()
+          .select({ id: recurringPayments.id })
           .from(recurringPayments)
           .where(and(eq(recurringPayments.userId, userId), eq(recurringPayments.id, payload.recurringPaymentId)))
           .limit(1);
         if (!rule) throw new PushRejectedError("recurring rule is not available");
-        let scheduled = false;
-        try {
-          scheduled = occurrencesThrough(rule, payload.occurrenceDate, payload.occurrenceDate).includes(payload.occurrenceDate);
-        } catch {
-          scheduled = false;
-        }
-        if (payload.isSkipped && !scheduled) throw new PushRejectedError("recurring occurrence is not on the rule schedule");
         const [payment] = await transaction
           .select({ id: payments.id })
           .from(payments)

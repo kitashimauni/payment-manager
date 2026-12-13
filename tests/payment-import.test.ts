@@ -475,6 +475,20 @@ describe("payment backup import", () => {
     expect(parsePaymentBackup({ ...data, recurringOccurrenceSkips: [{ ...recurringSkip, occurrenceDate: "2026-02-01" }] }).ok).toBe(false);
     const { recurringOccurrenceSkips: _skips, ...legacyV4 } = data;
     expect(parsePaymentBackup(legacyV4)).toMatchObject({ ok: true, data: { recurringOccurrenceSkips: [] } });
+
+    const recordedPayment = {
+      ...payment("recurring:import-recurring-rent:2026-01-31"),
+      recurringPaymentId: recurring.id,
+      recurringOccurrenceDate: "2026-01-31",
+    };
+    const withPayment = backup({
+      ...data,
+      payments: [{ ...recordedPayment, groupName: group.name, paymentMethodName: paymentMethod.name, categoryName: category.name }],
+    });
+    const recorded = parsePaymentBackup(withPayment);
+    expect(recorded.ok).toBe(true);
+    if (!recorded.ok) throw new Error(recorded.error);
+    expect(recorded.data.recurringOccurrenceSkips[0]).toMatchObject({ isSkipped: false });
   });
 
   it("imports payment presets and validates their item references", async () => {

@@ -164,8 +164,8 @@ export default function RecurringPage() {
   const pendingAutomatic = due.filter((item) => item.rule.recordingMode === "automatic");
   const skippedOccurrences = skips
     .filter((skip) => skip.isSkipped && rules.some((rule) => rule.id === skip.recurringPaymentId && !rule.deletedAt))
-    .sort((left, right) => right.occurrenceDate.localeCompare(left.occurrenceDate))
-    .slice(0, 30);
+    .sort((left, right) => right.occurrenceDate.localeCompare(left.occurrenceDate));
+  const skippedVisible = skippedOccurrences.slice(0, 30);
   const recentRecorded = payments
     .filter((payment) => payment.recurringPaymentId && rules.some((rule) => rule.id === payment.recurringPaymentId))
     .sort((left, right) => right.paidAt.localeCompare(left.paidAt))
@@ -207,6 +207,10 @@ export default function RecurringPage() {
     }
     if (draft.categoryId && !categories.some((category) => category.id === draft.categoryId)) {
       return setError("カテゴリが見つかりません。");
+    }
+    if (existing?.recordingMode === "confirm" && draft.recordingMode === "automatic" &&
+      !window.confirm("このルールを自動記録に変更しますか？\n未記録の過去予定回はschedulerが最大366日分まとめて記録する可能性があります。")) {
+      return;
     }
     const timestamp = now();
     const rule: RecurringPayment = {
@@ -421,11 +425,12 @@ export default function RecurringPage() {
     {skippedOccurrences.length > 0 ? <section className="panel recurring-section" aria-labelledby="recurring-skipped-heading">
       <div className="panel-heading"><h2 id="recurring-skipped-heading">スキップ済み</h2><span className="helper-text">{skippedOccurrences.length}件</span></div>
       <p className="helper-text">スキップした回は支払いを作成しません。取り消した場合は確認待ちに戻ります。</p>
-      <div className="recurring-occurrence-list">{skippedOccurrences.map((skip) => {
+      <div className="recurring-occurrence-list">{skippedVisible.map((skip) => {
         const rule = rules.find((candidate) => candidate.id === skip.recurringPaymentId);
         if (!rule) return null;
         return <div className="recurring-occurrence" key={skip.id}><div><strong>{rule.name}</strong><span className="helper-text">{formatDate(skip.occurrenceDate)}　スキップ済み</span></div><button type="button" className="small-button ghost" disabled={busy} onClick={() => void toggleOccurrenceSkip({ rule, date: skip.occurrenceDate, paymentId: recurringPaymentId(rule.id, skip.occurrenceDate) }, false)}>スキップを取り消す</button></div>;
       })}</div>
+      {skippedOccurrences.length > 30 ? <p className="helper-text recurring-more">直近の30件を表示しています。</p> : null}
     </section> : null}
 
     {recentRecorded.length > 0 ? <section className="panel recurring-section" aria-labelledby="recurring-recorded-heading">
