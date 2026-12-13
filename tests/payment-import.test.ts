@@ -6,10 +6,10 @@ Object.defineProperty(windowMock, "indexedDB", { value: globalThis.indexedDB });
 Object.defineProperty(globalThis, "window", { value: windowMock, configurable: true });
 Object.defineProperty(globalThis, "navigator", { value: { onLine: true }, configurable: true });
 
-import { getCategory, getGroup, getPayment, getPaymentPreset, getRecurringPayment, getSettings, importPaymentBackup, listCategories, listGroups, listOutbox, listPaymentMethods, listPayments, savePayment, subscribeToLocalDataChanges } from "../src/lib/db";
+import { getCategory, getGroup, getPayment, getPaymentPreset, getRecurringOccurrenceSkip, getRecurringPayment, getSettings, importPaymentBackup, listCategories, listGroups, listOutbox, listPaymentMethods, listPayments, savePayment, subscribeToLocalDataChanges } from "../src/lib/db";
 import { buildPaymentExportData, serializePaymentExportJson, type PaymentExportData } from "../src/lib/payment-export";
 import { parsePaymentBackup } from "../src/lib/payment-import";
-import type { Category, Group, Payment, PaymentMethod, PaymentPreset, RecurringPayment, UserSettings } from "../src/lib/types";
+import type { Category, Group, Payment, PaymentMethod, PaymentPreset, RecurringOccurrenceSkip, RecurringPayment, UserSettings } from "../src/lib/types";
 
 const databaseName = "payment-manager-local";
 const timestamp = "2026-09-09T12:00:00.000Z";
@@ -51,10 +51,20 @@ const settings: UserSettings = {
 };
 
 const recurring: RecurringPayment = {
-  id: "import-recurring-rent", name: "家賃", amount: 50000, amountType: "fixed",
+  id: "import-recurring-rent", name: "家賃", amount: 50000, amountType: "fixed", recordingMode: "automatic",
   paymentMethodId: paymentMethod.id, groupId: group.id, categoryId: category.id,
   startDate: "2026-01-31", endDate: null, frequency: "monthly", isActive: false,
   createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+};
+
+const recurringSkip: RecurringOccurrenceSkip = {
+  id: "recurring-skip:import-recurring-rent:2026-01-31",
+  recurringPaymentId: recurring.id,
+  occurrenceDate: "2026-01-31",
+  isSkipped: true,
+  createdAt: timestamp,
+  updatedAt: timestamp,
+  deletedAt: null,
 };
 
 const paymentPreset: PaymentPreset = {
@@ -98,6 +108,7 @@ function backup(overrides: Partial<PaymentExportData> = {}): PaymentExportData {
     groups: [group],
     categories: [category],
     recurringPayments: [],
+    recurringOccurrenceSkips: [],
     paymentPresets: [],
     paymentMethods: [paymentMethod],
     settings,
@@ -200,7 +211,8 @@ describe("payment backup import", () => {
     expect(parsePaymentBackup({ ...valid, recurringPayments: undefined }).ok).toBe(false);
     expect(parsePaymentBackup({ ...valid, recurringPayments: [recurring, recurring] }).ok).toBe(false);
     expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, amount: null }] }).ok).toBe(false);
-    expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, amountType: "variable", amount: null }] }).ok).toBe(true);
+    expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, amountType: "variable", amount: null, recordingMode: "confirm" }] }).ok).toBe(true);
+    expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, amountType: "variable", amount: null, recordingMode: "automatic" }] }).ok).toBe(false);
     expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, frequency: "daily" }] }).ok).toBe(false);
     expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, paymentMethodId: "unknown-method" }] }).ok).toBe(false);
     expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, groupId: "unknown-group" }] }).ok).toBe(false);
@@ -446,6 +458,37 @@ describe("payment backup import", () => {
     expect((await listOutbox()).some((entry) => entry.entityId === groupId &&
       entry.type === "GROUP_DELETE" &&
       (entry.payload as Group).deletedAt === deleteAt)).toBe(true);
+  });
+
+  it("imports recurring occurrence skips and validates their schedule identity", async () => {
+    const data = backup({
+      payments: [], groups: [group], categories: [category], paymentMethods: [paymentMethod],
+      recurringPayments: [recurring], recurringOccurrenceSkips: [recurringSkip], settings: null,
+    });
+    const parsed = parsePaymentBackup(data);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.data.recurringOccurrenceSkips).toEqual([recurringSkip]);
+    await importPaymentBackup(parsed.data);
+    expect(await getRecurringOccurrenceSkip(recurringSkip.id)).toEqual(recurringSkip);
+    expect(parsePaymentBackup({ ...data, recurringOccurrenceSkips: [{ ...recurringSkip, id: "wrong" }] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...data, recurringOccurrenceSkips: [{ ...recurringSkip, occurrenceDate: "2026-02-01" }] }).ok).toBe(false);
+    const { recurringOccurrenceSkips: _skips, ...legacyV4 } = data;
+    expect(parsePaymentBackup(legacyV4)).toMatchObject({ ok: true, data: { recurringOccurrenceSkips: [] } });
+
+    const recordedPayment = {
+      ...payment("recurring:import-recurring-rent:2026-01-31"),
+      recurringPaymentId: recurring.id,
+      recurringOccurrenceDate: "2026-01-31",
+    };
+    const withPayment = backup({
+      ...data,
+      payments: [{ ...recordedPayment, groupName: group.name, paymentMethodName: paymentMethod.name, categoryName: category.name }],
+    });
+    const recorded = parsePaymentBackup(withPayment);
+    expect(recorded.ok).toBe(true);
+    if (!recorded.ok) throw new Error(recorded.error);
+    expect(recorded.data.recurringOccurrenceSkips[0]).toMatchObject({ isSkipped: false });
   });
 
   it("imports payment presets and validates their item references", async () => {

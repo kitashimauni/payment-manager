@@ -1,5 +1,5 @@
 import type { SyncChange, SyncPullResponse, SyncPushResponse } from "./types";
-import { isCivilDate } from "./recurring";
+import { defaultRecordingMode, isCivilDate, recurringOccurrenceSkipId } from "./recurring";
 import { MAX_PRESET_ITEMS } from "./payment-preset";
 
 export class SyncResponseValidationError extends Error {
@@ -107,6 +107,15 @@ function recurringChange(type: "RECURRING_UPSERT" | "RECURRING_DELETE", entityId
   if (payload.id !== entityId) throw new SyncResponseValidationError("change.entityId must match payload.id");
   const amountType = payload.amountType;
   if (amountType !== "fixed" && amountType !== "variable") throw new SyncResponseValidationError("change.payload.amountType is invalid");
+  const recordingMode = payload.recordingMode === undefined
+    ? defaultRecordingMode(amountType)
+    : payload.recordingMode === "automatic" || payload.recordingMode === "confirm"
+      ? payload.recordingMode
+      : null;
+  if (recordingMode === null) throw new SyncResponseValidationError("change.payload.recordingMode is invalid");
+  if (amountType === "variable" && recordingMode === "automatic") {
+    throw new SyncResponseValidationError("variable recurring rules require confirm recording");
+  }
   const frequency = payload.frequency;
   if (frequency !== "weekly" && frequency !== "monthly" && frequency !== "yearly") throw new SyncResponseValidationError("change.payload.frequency is invalid");
   const amount = payload.amount === null ? null : positiveInteger(payload.amount, "change.payload.amount");
@@ -118,7 +127,7 @@ function recurringChange(type: "RECURRING_UPSERT" | "RECURRING_DELETE", entityId
   if (endDate && endDate < startDate) throw new SyncResponseValidationError("change.payload.endDate cannot precede startDate");
   return { type, entityId, payload: {
     ...timestamps(payload, "change.payload"),
-    id: stringValue(payload.id, "change.payload.id"), name, amount, amountType,
+    id: stringValue(payload.id, "change.payload.id"), name, amount, amountType, recordingMode,
     paymentMethodId: stringValue(payload.paymentMethodId, "change.payload.paymentMethodId"),
     groupId: nullableString(payload.groupId, "change.payload.groupId"),
     categoryId: nullableString(payload.categoryId, "change.payload.categoryId"),
@@ -166,6 +175,27 @@ function presetChange(type: "PRESET_UPSERT" | "PRESET_DELETE", entityId: string,
       statusUpdatedAt: payload.statusUpdatedAt === undefined
         ? timestampsValue.updatedAt
         : isoDate(payload.statusUpdatedAt, "change.payload.statusUpdatedAt"),
+    },
+  };
+}
+
+function recurringSkipChange(entityId: string, value: unknown): SyncChange {
+  const payload = record(value, "change.payload");
+  if (payload.id !== entityId) throw new SyncResponseValidationError("change.entityId must match payload.id");
+  const recurringPaymentId = stringValue(payload.recurringPaymentId, "change.payload.recurringPaymentId");
+  const occurrenceDate = dateOnly(payload.occurrenceDate, "change.payload.occurrenceDate");
+  if (recurringOccurrenceSkipId(recurringPaymentId, occurrenceDate) !== entityId) {
+    throw new SyncResponseValidationError("change.payload.id must match the recurring occurrence skip identity");
+  }
+  return {
+    type: "RECURRING_SKIP_UPSERT",
+    entityId,
+    payload: {
+      ...timestamps(payload, "change.payload"),
+      id: entityId,
+      recurringPaymentId,
+      occurrenceDate,
+      isSkipped: booleanValue(payload.isSkipped, "change.payload.isSkipped"),
     },
   };
 }
@@ -264,6 +294,8 @@ function parseChange(value: unknown): SyncChange {
     case "RECURRING_UPSERT":
     case "RECURRING_DELETE":
       return recurringChange(type, entityId, change.payload);
+    case "RECURRING_SKIP_UPSERT":
+      return recurringSkipChange(entityId, change.payload);
     case "PRESET_UPSERT":
     case "PRESET_DELETE":
       return presetChange(type, entityId, change.payload);

@@ -53,12 +53,16 @@ export type Category = {
 };
 
 /** A rule for expected charges, independent of the resulting Payment ledger. */
+export type RecurringRecordingMode = "automatic" | "confirm";
+
 export type RecurringPayment = {
   id: string;
   name: string;
   /** Required for fixed payments; optional suggested amount for variable bills. */
   amount: number | null;
   amountType: "fixed" | "variable";
+  /** Fixed amounts may auto-record; variable amounts must be confirmed. */
+  recordingMode: RecurringRecordingMode;
   paymentMethodId: string;
   groupId: string | null;
   categoryId: string | null;
@@ -67,6 +71,17 @@ export type RecurringPayment = {
   endDate: string | null;
   frequency: "weekly" | "monthly" | "yearly";
   isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+};
+
+/** Persistent skip choice for one scheduled occurrence. */
+export type RecurringOccurrenceSkip = {
+  id: string;
+  recurringPaymentId: string;
+  occurrenceDate: string;
+  isSkipped: boolean;
   createdAt: string;
   updatedAt: string;
   deletedAt: string | null;
@@ -116,6 +131,7 @@ export type OutboxOperationType =
   | "CATEGORY_DELETE"
   | "RECURRING_UPSERT"
   | "RECURRING_DELETE"
+  | "RECURRING_SKIP_UPSERT"
   | "PRESET_UPSERT"
   | "PRESET_DELETE"
   | "PAYMENT_METHOD_UPSERT"
@@ -136,6 +152,7 @@ export type SyncChange =
   | { type: "GROUP_UPSERT" | "GROUP_DELETE"; entityId: string; payload: Group }
   | { type: "CATEGORY_UPSERT" | "CATEGORY_DELETE"; entityId: string; payload: Category }
   | { type: "RECURRING_UPSERT" | "RECURRING_DELETE"; entityId: string; payload: RecurringPayment }
+  | { type: "RECURRING_SKIP_UPSERT"; entityId: string; payload: RecurringOccurrenceSkip }
   | { type: "PRESET_UPSERT" | "PRESET_DELETE"; entityId: string; payload: PaymentPreset }
   | { type: "PAYMENT_METHOD_UPSERT"; entityId: string; payload: PaymentMethod }
   | { type: "PAYMENT_UPSERT" | "PAYMENT_DELETE"; entityId: string; payload: SyncPaymentPayload }

@@ -66,12 +66,13 @@ integrationDescribe("recurring fixed-amount scheduler with PostgreSQL", () => {
     const endDate = options.endDate ?? null;
     const frequency = options.frequency ?? "monthly";
     const active = options.active ?? true;
+    const recordingMode = options.recordingMode ?? (amountType === "variable" ? "confirm" : "automatic");
     await sql`
       INSERT INTO recurring_payments (
-        id, user_id, name, amount, amount_type, payment_method_id,
+        id, user_id, name, amount, amount_type, recording_mode, payment_method_id,
         start_date, end_date, frequency, is_active
       ) VALUES (
-        ${id}, ${userId}, ${id}, ${amount}, ${amountType}, ${methodId},
+        ${id}, ${userId}, ${id}, ${amount}, ${amountType}, ${recordingMode}, ${methodId},
         ${startDate}::date, ${endDate}::date, ${frequency}, ${active}
       )
     `;
@@ -131,6 +132,7 @@ integrationDescribe("recurring fixed-amount scheduler with PostgreSQL", () => {
   it("never auto-records variable/paused rules and honors end-date bounds", async () => {
     await createRule("short-fixed", { endDate: "2026-02-28" });
     await createRule("variable", { amountType: "variable", amount: null });
+    await createRule("fixed-confirm", { recordingMode: "confirm" });
     await createRule("paused", { active: false });
 
     const result = await recordDueFixedPayments(sql, clock, () => {}, userId);
@@ -143,6 +145,24 @@ integrationDescribe("recurring fixed-amount scheduler with PostgreSQL", () => {
       ["short-fixed", "2026-01-31"],
       ["short-fixed", "2026-02-28"],
     ]);
+  });
+
+  it("does not record a skipped occurrence and still records the others", async () => {
+    await createRule("skip-fixed");
+    await sql`
+      INSERT INTO recurring_occurrence_skips (
+        id, user_id, recurring_payment_id, occurrence_date, is_skipped
+      ) VALUES (
+        ${`recurring-skip:skip-fixed:2026-02-28`}, ${userId}, 'skip-fixed', '2026-02-28'::date, true
+      )
+    `;
+    const result = await recordDueFixedPayments(sql, clock, () => {}, userId);
+    expect(result.created).toBe(2);
+    const rows = await sql`
+      SELECT recurring_occurrence_date::text AS occurrence
+      FROM payments WHERE user_id = ${userId} ORDER BY recurring_occurrence_date
+    `;
+    expect(rows.map((row) => row.occurrence)).toEqual(["2026-01-31", "2026-03-31"]);
   });
 
   it("serializes concurrent invocations and keeps one Payment per occurrence", async () => {

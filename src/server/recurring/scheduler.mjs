@@ -67,14 +67,14 @@ export async function recordDueFixedPayments(sqlClient, clock = new Date(), onEv
     ? await sqlClient`
       SELECT DISTINCT user_id
       FROM recurring_payments
-      WHERE amount_type = 'fixed' AND is_active = true AND deleted_at IS NULL
+      WHERE amount_type = 'fixed' AND recording_mode = 'automatic' AND is_active = true AND deleted_at IS NULL
         AND user_id = ${onlyUserId}
       ORDER BY user_id
     `
     : await sqlClient`
       SELECT DISTINCT user_id
       FROM recurring_payments
-      WHERE amount_type = 'fixed' AND is_active = true AND deleted_at IS NULL
+      WHERE amount_type = 'fixed' AND recording_mode = 'automatic' AND is_active = true AND deleted_at IS NULL
       ORDER BY user_id
     `;
   let created = 0;
@@ -87,7 +87,7 @@ export async function recordDueFixedPayments(sqlClient, clock = new Date(), onEv
     const result = await sqlClient.begin(async (transaction) => {
       await transaction`SELECT pg_advisory_xact_lock(hashtextextended(${owner.user_id}, 0))`;
       const rules = await transaction`
-        SELECT r.id, r.user_id, r.name, r.amount, r.amount_type,
+        SELECT r.id, r.user_id, r.name, r.amount, r.amount_type, r.recording_mode,
                r.payment_method_id, r.category_id, r.start_date::text AS start_date,
                r.end_date::text AS end_date, r.frequency,
                CASE WHEN g.status = 'active' AND g.deleted_at IS NULL
@@ -97,7 +97,8 @@ export async function recordDueFixedPayments(sqlClient, clock = new Date(), onEv
         LEFT JOIN groups g ON g.user_id = r.user_id AND g.id = r.group_id
         LEFT JOIN payment_methods m ON m.user_id = r.user_id AND m.id = r.payment_method_id
         WHERE r.user_id = ${owner.user_id}
-          AND r.amount_type = 'fixed' AND r.is_active = true AND r.deleted_at IS NULL
+          AND r.amount_type = 'fixed' AND r.recording_mode = 'automatic'
+          AND r.is_active = true AND r.deleted_at IS NULL
         ORDER BY r.id
       `;
       const previouslyRecorded = await transaction`
@@ -108,7 +109,16 @@ export async function recordDueFixedPayments(sqlClient, clock = new Date(), onEv
           AND recurring_occurrence_date >= ${cutoff}::date
           AND recurring_occurrence_date <= ${today}::date
       `;
+      const skippedOccurrences = await transaction`
+        SELECT recurring_payment_id, occurrence_date::text AS occurrence_date
+        FROM recurring_occurrence_skips
+        WHERE user_id = ${owner.user_id}
+          AND is_skipped = true
+          AND occurrence_date >= ${cutoff}::date
+          AND occurrence_date <= ${today}::date
+      `;
       const processed = new Set(previouslyRecorded.map((item) => `${item.recurring_payment_id}:${item.occurrence_date}`));
+      skippedOccurrences.forEach((item) => processed.add(`${item.recurring_payment_id}:${item.occurrence_date}`));
       let recordedForUser = 0;
       let scannedForUser = 0;
       let skippedForUser = 0;

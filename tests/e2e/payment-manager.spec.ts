@@ -291,7 +291,8 @@ test("records variable recurring payments only after amount confirmation and nev
   await page.locator("#recurring-start-date").fill(today);
   await page.getByRole("button", { name: "ルールを追加", exact: true }).click();
   await expect(page.getByRole("status")).toContainText("ルールを追加しました");
-  await expect(page.locator(".recurring-rule").filter({ hasText: "E2E通信費" })).toContainText("変動額・確認して記録");
+  await expect(page.locator(".recurring-rule").filter({ hasText: "E2E通信費" })).toContainText("変動額");
+  await expect(page.locator(".recurring-rule").filter({ hasText: "E2E通信費" })).toContainText("確認して記録");
   await expect(page.locator(".recurring-occurrence").filter({ hasText: "E2E通信費" })).toHaveCount(1);
   await expect(page.locator(".recurring-recorded")).toHaveCount(0);
 

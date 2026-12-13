@@ -9,6 +9,7 @@ import {
   payments,
   paymentMethods,
   paymentPresets,
+  recurringOccurrenceSkips,
   recurringPayments,
   userSettings,
   users,
@@ -23,9 +24,11 @@ import {
   type PresetPushPayload,
   type PushOperation,
   type RecurrencePushPayload,
+  type RecurringSkipPushPayload,
   type SettingsPushPayload,
 } from "@/server/sync/push";
 import type { PullChange } from "@/server/sync/pull";
+import { recurringOccurrenceSkipId, recurringPaymentId } from "@/lib/recurring";
 
 class PushRejectedError extends Error {
   constructor(message: string) {
@@ -82,6 +85,7 @@ function recurringChange(row: typeof recurringPayments.$inferSelect): PullChange
       name: row.name,
       amount: row.amount,
       amountType: row.amountType,
+      recordingMode: row.recordingMode,
       paymentMethodId: row.paymentMethodId,
       groupId: row.groupId,
       categoryId: row.categoryId,
@@ -89,6 +93,22 @@ function recurringChange(row: typeof recurringPayments.$inferSelect): PullChange
       endDate: row.endDate,
       frequency: row.frequency,
       isActive: row.isActive,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+      deletedAt: row.deletedAt?.toISOString() ?? null,
+    },
+  };
+}
+
+function recurringSkipChange(row: typeof recurringOccurrenceSkips.$inferSelect): PullChange {
+  return {
+    type: "RECURRING_SKIP_UPSERT",
+    entityId: row.id,
+    payload: {
+      id: row.id,
+      recurringPaymentId: row.recurringPaymentId,
+      occurrenceDate: row.occurrenceDate,
+      isSkipped: row.isSkipped,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
       deletedAt: row.deletedAt?.toISOString() ?? null,
@@ -175,6 +195,7 @@ function orderedOperations(operations: PushOperation[]) {
     "PRESET_DELETE",
     "RECURRING_UPSERT",
     "RECURRING_DELETE",
+    "RECURRING_SKIP_UPSERT",
     "PAYMENT_UPSERT",
     "PAYMENT_DELETE",
     "SETTINGS_UPSERT",
@@ -597,6 +618,9 @@ export async function POST(request: Request) {
           }
         }
         if (payload.categoryId !== null) await assertCategoryOwned(payload.categoryId);
+        const recordingMode = payload.recordingMode ?? (
+          payload.amountType === "variable" ? "confirm" : existing?.recordingMode ?? "automatic"
+        );
         const saved = await transaction
           .insert(recurringPayments)
           .values({
@@ -605,6 +629,7 @@ export async function POST(request: Request) {
             name: payload.name,
             amount: payload.amount,
             amountType: payload.amountType,
+            recordingMode,
             paymentMethodId: payload.paymentMethodId,
             groupId,
             categoryId: payload.categoryId,
@@ -623,6 +648,7 @@ export async function POST(request: Request) {
               name: payload.name,
               amount: payload.amount,
               amountType: payload.amountType,
+              recordingMode,
               paymentMethodId: payload.paymentMethodId,
               groupId,
               categoryId: payload.categoryId,
@@ -649,12 +675,89 @@ export async function POST(request: Request) {
         }
       };
 
+      const saveRecurringSkip = async (payload: RecurringSkipPushPayload) => {
+        const [rule] = await transaction
+          .select({ id: recurringPayments.id })
+          .from(recurringPayments)
+          .where(and(eq(recurringPayments.userId, userId), eq(recurringPayments.id, payload.recurringPaymentId)))
+          .limit(1);
+        if (!rule) throw new PushRejectedError("recurring rule is not available");
+        const [payment] = await transaction
+          .select({ id: payments.id })
+          .from(payments)
+          .where(and(
+            eq(payments.userId, userId),
+            eq(payments.id, recurringPaymentId(payload.recurringPaymentId, payload.occurrenceDate)),
+          ))
+          .limit(1);
+        // A recorded Payment is authoritative; a late skip must not hide it.
+        const isSkipped = payload.isSkipped && !payment;
+        const saved = await transaction
+          .insert(recurringOccurrenceSkips)
+          .values({
+            id: payload.id,
+            userId,
+            recurringPaymentId: payload.recurringPaymentId,
+            occurrenceDate: payload.occurrenceDate,
+            isSkipped,
+            createdAt: date(payload.createdAt),
+            updatedAt: date(payload.updatedAt),
+            deletedAt: payload.deletedAt === null ? null : date(payload.deletedAt),
+          })
+          .onConflictDoUpdate({
+            target: [recurringOccurrenceSkips.userId, recurringOccurrenceSkips.id],
+            where: sql`${recurringOccurrenceSkips.updatedAt} <= excluded.updated_at`,
+            set: {
+              isSkipped,
+              updatedAt: date(payload.updatedAt),
+              deletedAt: payload.deletedAt === null ? null : date(payload.deletedAt),
+              syncVersion: nextSyncVersion(),
+            },
+          })
+          .returning();
+        if (saved.length === 0) {
+          const [current] = await transaction
+            .select()
+            .from(recurringOccurrenceSkips)
+            .where(and(eq(recurringOccurrenceSkips.userId, userId), eq(recurringOccurrenceSkips.id, payload.id)))
+            .limit(1);
+          if (!current) throw new Error("recurring skip conflict row disappeared");
+          staleChanges.push(recurringSkipChange(current));
+        } else if (saved[0].isSkipped !== payload.isSkipped) {
+          staleChanges.push(recurringSkipChange(saved[0]));
+        }
+      };
+
+      const clearOccurrenceSkip = async (ruleId: string, occurrenceDate: string, at: Date) => {
+        const skipId = recurringOccurrenceSkipId(ruleId, occurrenceDate);
+        const [row] = await transaction
+          .select()
+          .from(recurringOccurrenceSkips)
+          .where(and(eq(recurringOccurrenceSkips.userId, userId), eq(recurringOccurrenceSkips.id, skipId)))
+          .limit(1);
+        if (!row?.isSkipped) return;
+        const [updated] = await transaction.update(recurringOccurrenceSkips)
+          .set({
+            isSkipped: false,
+            updatedAt: new Date(Math.max(row.updatedAt.getTime(), at.getTime())),
+            syncVersion: nextSyncVersion(),
+          })
+          .where(and(eq(recurringOccurrenceSkips.userId, userId), eq(recurringOccurrenceSkips.id, skipId)))
+          .returning();
+        if (updated) staleChanges.push(recurringSkipChange(updated));
+      };
+
       const savePayment = async (payload: PaymentPushPayload) => {
         await assertPaymentMethodOwned(payload.paymentMethodId);
         // The occurrence identity must survive user edits and logical deletes.
         // Clearing it would allow the scheduler to register the same charge again.
         const [existing] = await transaction.select().from(payments)
           .where(and(eq(payments.userId, userId), eq(payments.id, payload.id))).limit(1);
+        const skipRuleId = existing?.recurringPaymentId ?? payload.recurringPaymentId;
+        const skipOccurrenceDate = existing?.recurringOccurrenceDate ?? payload.recurringOccurrenceDate;
+        if (skipRuleId && skipOccurrenceDate) {
+          await clearOccurrenceSkip(skipRuleId, skipOccurrenceDate, date(payload.updatedAt));
+        }
 
         let groupId = payload.groupId;
         if (groupId !== null) {
@@ -830,6 +933,9 @@ export async function POST(request: Request) {
           case "RECURRING_UPSERT":
           case "RECURRING_DELETE":
             await saveRecurring(operation.payload);
+            break;
+          case "RECURRING_SKIP_UPSERT":
+            await saveRecurringSkip(operation.payload);
             break;
           case "PAYMENT_UPSERT":
           case "PAYMENT_DELETE":

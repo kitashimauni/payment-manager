@@ -64,6 +64,13 @@
       "when": 1797150721092,
       "tag": "0008_nostalgic_johnny_blaze",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797164054240,
+      "tag": "0009_furry_ezekiel_stane",
+      "breakpoints": true
     }
   ]
 }
