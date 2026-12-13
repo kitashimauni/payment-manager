@@ -150,6 +150,48 @@ jobs:
           trusted_push_status="$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "X-Payment-Manager-Proxy-Token: $token" -H 'X-Payment-Manager-Expected-User: 8ed64442-9980-43c3-9289-e509032b6d1c' -H 'Origin: https://payments.example.com' -H 'Content-Type: application/json' -d '{"operations":[]}' http://127.0.0.1:3000/api/sync/push)"
           test "$trusted_push_status" = 200
 
+      - name: Rebuild and run scheduler with restrictive source permissions (Issue #72)
+        run: |
+          set -euo pipefail
+          # Reproduce files and parent directories created by git pull under umask 077.
+          # This runs after the ordinary Docker smoke tests, on the CI checkout only.
+          chmod 0700 src src/lib src/server scripts
+          chmod 0600 src/lib/recurring.ts src/lib/types.ts scripts/run-recurring-scheduler.mjs
+          find src/server/recurring -type d -exec chmod 0700 {} +
+          find src/server/recurring -type f -exec chmod 0600 {} +
+          docker compose --env-file .env.docker build scheduler
+          docker compose --env-file .env.docker run --rm --no-deps scheduler sh -ec '
+            test "$(id -un)" = node
+            for dir in /app/src /app/src/lib /app/src/server /app/src/server/recurring /app/scripts; do
+              test -r "$dir" && test -x "$dir" || exit 1
+            done
+            for file in /app/src/lib/recurring.ts /app/src/lib/types.ts /app/src/server/recurring/scheduler.mjs /app/scripts/run-recurring-scheduler.mjs; do
+              test -r "$file" || exit 1
+            done
+            stat -c "%a %U:%G %n" /app/src /app/src/lib /app/src/server /app/src/server/recurring /app/scripts /app/src/lib/recurring.ts /app/src/lib/types.ts /app/src/server/recurring/scheduler.mjs /app/scripts/run-recurring-scheduler.mjs
+          '
+          # The preceding trusted-proxy smoke test left an enabled worker and a migrated DB.
+          active="$(docker compose --env-file .env.docker run --rm --no-deps scheduler node scripts/run-recurring-scheduler.mjs --once)"
+          echo "$active" | grep -q 'recurring-scheduler-tick'
+          disabled="$(docker compose --env-file .env.docker run --rm --no-deps -e AUTH_MODE=local-only scheduler node scripts/run-recurring-scheduler.mjs --once)"
+          echo "$disabled" | grep -q 'recurring-scheduler-disabled'
+          docker compose --env-file .env.docker up -d --no-build --no-deps --force-recreate scheduler
+          cid="$(docker compose --env-file .env.docker ps -a -q scheduler)"
+          test -n "$cid"
+          # A successful detached start alone does not rule out a restart loop.
+          for attempt in {1..30}; do
+            if docker logs "$cid" 2>&1 | grep -q 'recurring-scheduler-tick'; then
+              break
+            fi
+            sleep 1
+          done
+          logs="$(docker logs "$cid" 2>&1)"
+          echo "$logs" | grep -q 'recurring-scheduler-tick'
+          if echo "$logs" | grep -qE 'EACCES|recurring-scheduler-error'; then
+            exit 1
+          fi
+          test "$(docker inspect --format '{{.State.Status}} {{.RestartCount}}' "$cid")" = 'running 0'
+
       - name: Show container state on failure
         if: failure()
         run: |
