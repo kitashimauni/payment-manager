@@ -62,6 +62,17 @@ export function recurringPaymentId(ruleId: string, occurrenceDate: string) {
   return `recurring:${ruleId}:${occurrenceDate}`;
 }
 
+/** Deterministic skip-state identity for one occurrence. */
+export function recurringOccurrenceSkipId(ruleId: string, occurrenceDate: string) {
+  if (!ruleId || ruleId.length > 140 || !isCivilDate(occurrenceDate)) throw new Error("Invalid recurring skip identity");
+  return `recurring-skip:${ruleId}:${occurrenceDate}`;
+}
+
+/** Existing backups/rules keep their pre-recording-mode behavior. */
+export function defaultRecordingMode(amountType: RecurringPayment["amountType"]): RecurringPayment["recordingMode"] {
+  return amountType === "variable" ? "confirm" : "automatic";
+}
+
 function occurrenceAt(anchor: CivilDate, frequency: RecurringPayment["frequency"], index: number): string {
   if (frequency === "weekly") {
     return addCalendarDays(renderDate(anchor), 7 * index);
@@ -87,7 +98,7 @@ function initialIndex(anchor: CivilDate, frequency: RecurringPayment["frequency"
  * clamp to the *anchor* day, so 31st -> Feb 28/29 -> Mar 31 (no drift).
  * This does not inspect isActive: history can be explained after a rule stops.
  */
-export function occurrencesThrough(rule: RecurringPayment, startCutoffDate: string, throughDate: string): string[] {
+export function occurrencesThrough(rule: Pick<RecurringPayment, "startDate" | "endDate" | "frequency">, startCutoffDate: string, throughDate: string): string[] {
   const anchor = parseDate(rule.startDate);
   const cutoff = parseDate(startCutoffDate);
   parseDate(throughDate);

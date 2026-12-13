@@ -650,6 +650,63 @@ integrationDescribe("authenticated sync push", () => {
     expect(rows).toEqual([]);
   });
 
+  it("syncs recurring occurrence skips and lets a recorded Payment win", async () => {
+    const method = { id: "skip-method", name: "通勤カード", sortOrder: 0, isActive: true, createdAt: timestamp, updatedAt: timestamp, deletedAt: null };
+    const rule = {
+      id: "skip-rule", name: "通勤", amount: 500, amountType: "fixed", recordingMode: "confirm",
+      paymentMethodId: method.id, groupId: null, categoryId: null,
+      startDate: "2026-09-01", endDate: null, frequency: "monthly", isActive: true,
+      createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    };
+    const occurrenceDate = "2026-09-01";
+    const skip = {
+      id: `recurring-skip:${rule.id}:${occurrenceDate}`,
+      recurringPaymentId: rule.id, occurrenceDate, isSkipped: true,
+      createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    };
+    const push = (id: string, type: string, entityId: string, payload: unknown) => ({ id, type, entityId, createdAt: timestamp, payload });
+    expect((await post(request([
+      push("skip-method-op", "PAYMENT_METHOD_UPSERT", method.id, method),
+      push("skip-rule-op", "RECURRING_UPSERT", rule.id, rule),
+      push("skip-op", "RECURRING_SKIP_UPSERT", skip.id, skip),
+    ]))).status).toBe(200);
+    const [storedSkip] = await database.select().from(tables.recurringOccurrenceSkips)
+      .where(and(eq(tables.recurringOccurrenceSkips.userId, userId), eq(tables.recurringOccurrenceSkips.id, skip.id)));
+    expect(storedSkip.isSkipped).toBe(true);
+    const pulled = await pull(pullRequest());
+    const pulledBody = (await pulled.json()) as { changes: Array<{ type: string; entityId: string }> };
+    expect(pulledBody.changes).toContainEqual(expect.objectContaining({ type: "RECURRING_SKIP_UPSERT", entityId: skip.id }));
+
+    // Recording an occurrence clears a previously stored skip atomically and
+    // returns the corrected skip state to the pushing device.
+    const payment = {
+      ...paymentPayload(`recurring:${rule.id}:${occurrenceDate}`, method.id),
+      recurringPaymentId: rule.id, recurringOccurrenceDate: occurrenceDate,
+      updatedAt: "2026-09-06T00:05:00.000Z",
+    };
+    const recorded = await post(request([
+      push("skip-payment-op", "PAYMENT_UPSERT", payment.id, payment),
+    ]));
+    expect(recorded.status).toBe(200);
+    expect(await recorded.json()).toMatchObject({
+      changes: [expect.objectContaining({ type: "RECURRING_SKIP_UPSERT", entityId: skip.id, payload: expect.objectContaining({ isSkipped: false }) })],
+    });
+    const [afterRecord] = await database.select().from(tables.recurringOccurrenceSkips)
+      .where(and(eq(tables.recurringOccurrenceSkips.userId, userId), eq(tables.recurringOccurrenceSkips.id, skip.id)));
+    expect(afterRecord.isSkipped).toBe(false);
+
+    // A late skip cannot hide an existing recorded Payment.
+    const lateSkip = await post(request([
+      push("late-skip-op", "RECURRING_SKIP_UPSERT", skip.id, {
+        ...skip, updatedAt: "2026-09-06T00:06:00.000Z",
+      }),
+    ]));
+    expect(lateSkip.status).toBe(200);
+    expect(await lateSkip.json()).toMatchObject({
+      changes: [expect.objectContaining({ type: "RECURRING_SKIP_UPSERT", payload: expect.objectContaining({ isSkipped: false }) })],
+    });
+  });
+
   it("converges two independent IndexedDB clients through create, update, and delete conflicts", async () => {
     const deviceA = await loadClient(new IDBFactory());
     await deviceA.seedDefaultData();

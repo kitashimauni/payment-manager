@@ -6,6 +6,7 @@ import type {
   Payment,
   PaymentMethod,
   PaymentPreset,
+  RecurringOccurrenceSkip,
   RecurringPayment,
   SyncChange,
   SyncState,
@@ -15,17 +16,18 @@ import { defaultPaymentMethods } from "./default-payment-methods";
 import { paymentMethodDrafts, type PaymentMethodDraft } from "./payment-method-draft";
 import { normalizePayment } from "./payment";
 import { buildPresetPayments, resolvePresetItems, type ResolvedPresetItem } from "./payment-preset";
-import { recurringPaymentId } from "./recurring";
+import { defaultRecordingMode, recurringOccurrenceSkipId, recurringPaymentId } from "./recurring";
 import { parseSyncPullResponse, parseSyncPushResponse } from "./sync";
 import type { PaymentExportData } from "./payment-export";
 
 const DB_NAME = "payment-manager-local";
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 const STORE_NAMES = [
   "payments",
   "groups",
   "categories",
   "recurringPayments",
+  "recurringOccurrenceSkips",
   "paymentPresets",
   "paymentMethods",
   "settings",
@@ -346,7 +348,7 @@ function mergeImportedPreset(incoming: PaymentPreset, current: PaymentPreset | u
 
 export function importPaymentBackup(data: PaymentExportData) {
   const changes: LocalDataChange[] = [];
-  return runWriteTransaction<PaymentImportResult>(["groups", "categories", "paymentMethods", "recurringPayments", "paymentPresets", "payments", "settings", "outbox"], (transaction, complete, fail) => {
+  return runWriteTransaction<PaymentImportResult>(["groups", "categories", "paymentMethods", "recurringPayments", "recurringOccurrenceSkips", "paymentPresets", "payments", "settings", "outbox"], (transaction, complete, fail) => {
     let applied = 0;
     let skipped = 0;
     const requests = [
@@ -354,6 +356,7 @@ export function importPaymentBackup(data: PaymentExportData) {
       ...data.categories.map((category) => ({ storeName: "categories" as const, value: category, upsert: "CATEGORY_UPSERT" as const, deleted: "CATEGORY_DELETE" as const })),
       ...data.paymentMethods.map((method) => ({ storeName: "paymentMethods" as const, value: method, upsert: "PAYMENT_METHOD_UPSERT" as const, deleted: undefined })),
       ...(data.recurringPayments ?? []).map((rule) => ({ storeName: "recurringPayments" as const, value: rule, upsert: "RECURRING_UPSERT" as const, deleted: "RECURRING_DELETE" as const })),
+      ...(data.recurringOccurrenceSkips ?? []).map((skip) => ({ storeName: "recurringOccurrenceSkips" as const, value: skip, upsert: "RECURRING_SKIP_UPSERT" as const, deleted: undefined })),
       ...(data.paymentPresets ?? []).map((preset) => ({ storeName: "paymentPresets" as const, value: preset, upsert: "PRESET_UPSERT" as const, deleted: "PRESET_DELETE" as const })),
       ...data.payments.map((payment) => ({ storeName: "payments" as const, value: normalizePayment(payment), upsert: "PAYMENT_UPSERT" as const, deleted: "PAYMENT_DELETE" as const })),
     ];
@@ -627,19 +630,26 @@ export function saveCategory(category: Category) {
 }
 
 /** Archived rules remain synced; previous occurrence links are never erased. */
+function normalizeRecurringPayment(rule: RecurringPayment): RecurringPayment {
+  return rule.recordingMode === "automatic" || rule.recordingMode === "confirm"
+    ? rule
+    : { ...rule, recordingMode: defaultRecordingMode(rule.amountType) };
+}
+
 export async function listRecurringPayments(includeArchived = false) {
   const rules = await getAll<RecurringPayment>("recurringPayments");
   return rules
+    .map(normalizeRecurringPayment)
     .filter((rule) => includeArchived || (rule.isActive && !rule.deletedAt))
     .sort((a, b) => a.startDate.localeCompare(b.startDate) || a.name.localeCompare(b.name, "ja") || a.id.localeCompare(b.id));
 }
 
 export function getRecurringPayment(id: string) {
-  return get<RecurringPayment>("recurringPayments", id);
+  return get<RecurringPayment>("recurringPayments", id).then((rule) => rule ? normalizeRecurringPayment(rule) : undefined);
 }
 
 export function saveRecurringPayment(rule: RecurringPayment) {
-  return saveWithOutbox("recurringPayments", rule.deletedAt ? "RECURRING_DELETE" : "RECURRING_UPSERT", rule);
+  return saveWithOutbox("recurringPayments", rule.deletedAt ? "RECURRING_DELETE" : "RECURRING_UPSERT", normalizeRecurringPayment(rule));
 }
 
 /** Logical removal prevents future scheduling but preserves already posted Payments. */
@@ -669,6 +679,60 @@ export function removeRecurringPayment(id: string) {
       notifyLocalDataChanged({ kind: "recurringPayments", entityId: id, source: "local" });
     }
     return removed;
+  });
+}
+
+export async function listRecurringOccurrenceSkips(includeUnskipped = false) {
+  const skips = await getAll<RecurringOccurrenceSkip>("recurringOccurrenceSkips");
+  return skips.filter((skip) => includeUnskipped || skip.isSkipped);
+}
+
+export function getRecurringOccurrenceSkip(id: string) {
+  return get<RecurringOccurrenceSkip>("recurringOccurrenceSkips", id);
+}
+
+export function setRecurringOccurrenceSkipped(ruleId: string, occurrenceDate: string, isSkipped: boolean) {
+  const id = recurringOccurrenceSkipId(ruleId, occurrenceDate);
+  return runWriteTransaction<RecurringOccurrenceSkip | undefined>(["recurringOccurrenceSkips", "outbox"], (transaction, complete, fail) => {
+    const store = transaction.objectStore("recurringOccurrenceSkips");
+    const request = store.get(id);
+    request.onsuccess = () => {
+      try {
+        const current = request.result as RecurringOccurrenceSkip | undefined;
+        if (!current && !isSkipped) {
+          complete(undefined);
+          return;
+        }
+        if (current?.isSkipped === isSkipped) {
+          complete(current);
+          return;
+        }
+        const timestamp = current ? nextTimestamp([current]) : now();
+        const saved: RecurringOccurrenceSkip = current
+          ? { ...current, isSkipped, updatedAt: timestamp, deletedAt: null }
+          : {
+            id,
+            recurringPaymentId: ruleId,
+            occurrenceDate,
+            isSkipped: true,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+            deletedAt: null,
+          };
+        store.put(saved);
+        addOutboxOperation(transaction, "RECURRING_SKIP_UPSERT", id, saved);
+        complete(saved);
+      } catch (cause) {
+        fail(cause);
+      }
+    };
+    request.onerror = () => fail(request.error ?? new Error("Recurring skip lookup failed"));
+  }).then((saved) => {
+    if (saved) {
+      notifyOutboxChanged();
+      notifyLocalDataChanged({ kind: "recurringOccurrenceSkips", entityId: saved.id, source: "local" });
+    }
+    return saved;
   });
 }
 
@@ -1339,7 +1403,7 @@ export async function getSyncState() {
   };
 }
 
-type LocalSyncEntity = Group | Category | RecurringPayment | PaymentPreset | PaymentMethod | Payment | UserSettings;
+type LocalSyncEntity = Group | Category | RecurringPayment | RecurringOccurrenceSkip | PaymentPreset | PaymentMethod | Payment | UserSettings;
 
 function changeEntityKey(change: SyncChange) {
   switch (change.type) {
@@ -1352,6 +1416,8 @@ function changeEntityKey(change: SyncChange) {
     case "RECURRING_UPSERT":
     case "RECURRING_DELETE":
       return `recurring:${change.entityId}`;
+    case "RECURRING_SKIP_UPSERT":
+      return `recurring-skip:${change.entityId}`;
     case "PRESET_UPSERT":
     case "PRESET_DELETE":
       return `preset:${change.entityId}`;
@@ -1376,6 +1442,8 @@ function outboxEntityKey(entry: OutboxEntry) {
     case "RECURRING_UPSERT":
     case "RECURRING_DELETE":
       return `recurring:${entry.entityId}`;
+    case "RECURRING_SKIP_UPSERT":
+      return `recurring-skip:${entry.entityId}`;
     case "PRESET_UPSERT":
     case "PRESET_DELETE":
       return `preset:${entry.entityId}`;
@@ -1400,6 +1468,8 @@ function remoteEntity(change: SyncChange): { storeName: LocalEntityStoreName; va
     case "RECURRING_UPSERT":
     case "RECURRING_DELETE":
       return { storeName: "recurringPayments", value: change.payload };
+    case "RECURRING_SKIP_UPSERT":
+      return { storeName: "recurringOccurrenceSkips", value: change.payload };
     case "PRESET_UPSERT":
     case "PRESET_DELETE":
       return { storeName: "paymentPresets", value: change.payload };
@@ -1425,12 +1495,13 @@ function shouldApplyRemote(local: LocalSyncEntity | undefined, remote: LocalSync
 
 export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | null, baseSyncState: SyncState) {
   return runWriteTransaction<LocalDataChange[]>(
-    ["payments", "groups", "categories", "recurringPayments", "paymentPresets", "paymentMethods", "settings", "outbox", "syncState"],
+    ["payments", "groups", "categories", "recurringPayments", "recurringOccurrenceSkips", "paymentPresets", "paymentMethods", "settings", "outbox", "syncState"],
     (transaction, complete, fail) => {
-      let pendingReads = 9;
+      let pendingReads = 10;
       let groups: Group[] = [];
       let categories: Category[] = [];
       let recurringRules: RecurringPayment[] = [];
+      let recurringSkips: RecurringOccurrenceSkip[] = [];
       let paymentPresets: PaymentPreset[] = [];
       let paymentMethods: PaymentMethod[] = [];
       let payments: Payment[] = [];
@@ -1447,6 +1518,7 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
           groups.forEach((value) => localByKey.set(`group:${value.id}`, value));
           categories.forEach((value) => localByKey.set(`category:${value.id}`, value));
           recurringRules.forEach((value) => localByKey.set(`recurring:${value.id}`, value));
+          recurringSkips.forEach((value) => localByKey.set(`recurring-skip:${value.id}`, value));
           paymentPresets.forEach((value) => localByKey.set(`preset:${value.id}`, value));
           paymentMethods.forEach((value) => localByKey.set(`payment-method:${value.id}`, value));
           payments.forEach((value) => localByKey.set(`payment:${value.id}`, value));
@@ -1526,6 +1598,7 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
       readAll<Group>("groups", (values) => { groups = values; });
       readAll<Category>("categories", (values) => { categories = values; });
       readAll<RecurringPayment>("recurringPayments", (values) => { recurringRules = values; });
+      readAll<RecurringOccurrenceSkip>("recurringOccurrenceSkips", (values) => { recurringSkips = values; });
       readAll<PaymentPreset>("paymentPresets", (values) => { paymentPresets = values; });
       readAll<PaymentMethod>("paymentMethods", (values) => { paymentMethods = values; });
       readAll<Payment>("payments", (values) => { payments = values; });

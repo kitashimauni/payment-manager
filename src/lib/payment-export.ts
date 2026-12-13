@@ -1,4 +1,4 @@
-import type { Category, Group, Payment, PaymentMethod, PaymentPreset, RecurringPayment, UserSettings } from "./types";
+import type { Category, Group, Payment, PaymentMethod, PaymentPreset, RecurringOccurrenceSkip, RecurringPayment, UserSettings } from "./types";
 
 export type PaymentExportRecord = Payment & {
   groupName: string | null;
@@ -13,6 +13,7 @@ export type PaymentExportData = {
   groups: Group[];
   categories: Category[];
   recurringPayments: RecurringPayment[];
+  recurringOccurrenceSkips: RecurringOccurrenceSkip[];
   paymentPresets: PaymentPreset[];
   paymentMethods: PaymentMethod[];
   settings: UserSettings | null;
@@ -48,6 +49,7 @@ export function buildPaymentExportData(
   categories: readonly Category[],
   recurringPayments: readonly RecurringPayment[] = [],
   paymentPresets: readonly PaymentPreset[] = [],
+  recurringOccurrenceSkips: readonly RecurringOccurrenceSkip[] = [],
 ): PaymentExportData {
   return {
     schemaVersion: 4,
@@ -70,6 +72,7 @@ export function buildPaymentExportData(
     groups: [...groups],
     categories: [...categories],
     recurringPayments: [...recurringPayments],
+    recurringOccurrenceSkips: [...recurringOccurrenceSkips],
     paymentPresets: [...paymentPresets],
     paymentMethods: [...paymentMethods],
     settings,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildPaymentExportData, serializePaymentExportCsv, serializePaymentExportJson } from "../src/lib/payment-export";
-import type { Category, Group, Payment, PaymentMethod, PaymentPreset, RecurringPayment, UserSettings } from "../src/lib/types";
+import type { Category, Group, Payment, PaymentMethod, PaymentPreset, RecurringOccurrenceSkip, RecurringPayment, UserSettings } from "../src/lib/types";
 
 function payment(id: string, overrides: Partial<Payment> = {}): Payment {
   const timestamp = "2026-09-09T12:00:00.000Z";
@@ -35,7 +35,7 @@ const paymentMethods: PaymentMethod[] = [
 ];
 
 const recurringPayments: RecurringPayment[] = [{
-  id: "recurring-rent", name: "家賃", amount: 50000, amountType: "fixed",
+  id: "recurring-rent", name: "家賃", amount: 50000, amountType: "fixed", recordingMode: "automatic",
   paymentMethodId: "archived-method", groupId: "trip", categoryId: "archived-category",
   startDate: "2026-01-31", endDate: null, frequency: "monthly", isActive: false,
   createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", deletedAt: null,
@@ -48,13 +48,21 @@ const paymentPresets: PaymentPreset[] = [{
   createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", deletedAt: null,
 }];
 
+const recurringOccurrenceSkips: RecurringOccurrenceSkip[] = [{
+  id: "recurring-skip:recurring-rent:2026-01-31",
+  recurringPaymentId: "recurring-rent",
+  occurrenceDate: "2026-01-31",
+  isSkipped: true,
+  createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", deletedAt: null,
+}];
+
 const settings: UserSettings = { id: "local", currentGroupId: "trip", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
 
 describe("payment export", () => {
   it("builds an import-ready snapshot with readable relation names", () => {
     const activePayment = payment("active");
     const deletedPayment = payment("deleted", { deletedAt: "2026-09-09T13:00:00.000Z" });
-    const data = buildPaymentExportData([activePayment, deletedPayment], groups, paymentMethods, settings, "2026-09-09T15:00:00.000Z", categories, recurringPayments, paymentPresets);
+    const data = buildPaymentExportData([activePayment, deletedPayment], groups, paymentMethods, settings, "2026-09-09T15:00:00.000Z", categories, recurringPayments, paymentPresets, recurringOccurrenceSkips);
 
     expect(data).toEqual({
       schemaVersion: 4,
@@ -63,6 +71,7 @@ describe("payment export", () => {
       groups,
       categories,
       recurringPayments,
+      recurringOccurrenceSkips,
       paymentPresets,
       paymentMethods,
       settings,

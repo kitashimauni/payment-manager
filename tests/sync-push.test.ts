@@ -138,6 +138,32 @@ describe("authenticated push payload validation", () => {
     ] })).toThrow("payload.statusUpdatedAt");
   });
 
+  it("validates recurring occurrence skip identities", () => {
+    const skip = {
+      id: "recurring-skip:rule-1:2024-01-31",
+      recurringPaymentId: "rule-1",
+      occurrenceDate: "2024-01-31",
+      isSkipped: true,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      deletedAt: null,
+    };
+    const parsed = parsePushRequest({ operations: [
+      operation({ id: "skip-operation", type: "RECURRING_SKIP_UPSERT", entityId: skip.id, payload: skip }),
+    ] }).operations[0];
+    expect(parsed).toMatchObject({ type: "RECURRING_SKIP_UPSERT", payload: { isSkipped: true } });
+
+    expect(() => parsePushRequest({ operations: [
+      operation({ id: "bad-skip-id", type: "RECURRING_SKIP_UPSERT", entityId: "wrong", payload: { ...skip, id: "wrong" } }),
+    ] })).toThrow("skip identity");
+    expect(() => parsePushRequest({ operations: [
+      operation({ id: "bad-skip-date", type: "RECURRING_SKIP_UPSERT", entityId: skip.id, payload: { ...skip, occurrenceDate: "2024-02-30" } }),
+    ] })).toThrow("occurrenceDate");
+    expect(() => parsePushRequest({ operations: [
+      operation({ id: "bad-skip-flag", type: "RECURRING_SKIP_UPSERT", entityId: skip.id, payload: { ...skip, isSkipped: "true" } }),
+    ] })).toThrow("isSkipped");
+  });
+
   it("validates payment presets and their ordered items", () => {
     const preset = {
       id: "preset-1", name: "通勤", isActive: true,

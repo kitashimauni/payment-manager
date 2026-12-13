@@ -108,7 +108,7 @@ describe("sync pull cursor", () => {
   it("validates recurring rules and occurrence linkage before applying server changes", () => {
     const timestamp = "2026-09-07T00:00:00.000Z";
     const rule = {
-      id: "monthly-rent", name: "家賃", amount: 80000, amountType: "fixed",
+      id: "monthly-rent", name: "家賃", amount: 80000, amountType: "fixed", recordingMode: "automatic",
       paymentMethodId: "cash", groupId: null, categoryId: null,
       frequency: "monthly", startDate: "2026-01-31", endDate: null, isActive: true,
       createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
@@ -152,6 +152,28 @@ describe("sync pull cursor", () => {
       nextCursor: null,
       hasMore: false,
     })).toThrow("items");
+  });
+
+  it("validates recurring occurrence skip pull payloads", () => {
+    const skip = {
+      id: "recurring-skip:rule-1:2026-01-31",
+      recurringPaymentId: "rule-1",
+      occurrenceDate: "2026-01-31",
+      isSkipped: true,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      deletedAt: null,
+    };
+    expect(parseSyncPullResponse({
+      changes: [{ type: "RECURRING_SKIP_UPSERT", entityId: skip.id, payload: skip }],
+      nextCursor: null,
+      hasMore: false,
+    }).changes[0]).toMatchObject({ payload: { isSkipped: true } });
+    expect(() => parseSyncPullResponse({
+      changes: [{ type: "RECURRING_SKIP_UPSERT", entityId: "wrong", payload: { ...skip, id: "wrong" } }],
+      nextCursor: null,
+      hasMore: false,
+    })).toThrow("skip identity");
   });
 
   it("validates authoritative changes in a push response", () => {

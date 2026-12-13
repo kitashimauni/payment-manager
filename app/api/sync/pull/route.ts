@@ -2,7 +2,7 @@ import { and, asc, eq, gt } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { resolveSyncPrincipal } from "@/server/sync/principal";
 import { db } from "@/server/db/client";
-import { categories, groups, payments, paymentMethods, paymentPresets, recurringPayments, userSettings, users } from "@/server/db/schema";
+import { categories, groups, payments, paymentMethods, paymentPresets, recurringOccurrenceSkips, recurringPayments, userSettings, users } from "@/server/db/schema";
 import {
   compareSyncPositions,
   decodeCursor,
@@ -94,6 +94,7 @@ function recurringRecord(row: typeof recurringPayments.$inferSelect): PullRecord
         name: row.name,
         amount: row.amount,
         amountType: row.amountType,
+        recordingMode: row.recordingMode,
         paymentMethodId: row.paymentMethodId,
         groupId: row.groupId,
         categoryId: row.categoryId,
@@ -123,6 +124,27 @@ function presetRecord(row: typeof paymentPresets.$inferSelect): PullRecord {
         items: row.items,
         isActive: row.isActive,
         statusUpdatedAt: row.statusUpdatedAt.toISOString(),
+        createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+        deletedAt: row.deletedAt?.toISOString() ?? null,
+      },
+    },
+  };
+}
+
+function recurringSkipRecord(row: typeof recurringOccurrenceSkips.$inferSelect): PullRecord {
+  return {
+    kind: "recurringOccurrenceSkips",
+    id: row.id,
+    syncVersion: row.syncVersion,
+    change: {
+      type: "RECURRING_SKIP_UPSERT",
+      entityId: row.id,
+      payload: {
+        id: row.id,
+        recurringPaymentId: row.recurringPaymentId,
+        occurrenceDate: row.occurrenceDate,
+        isSkipped: row.isSkipped,
         createdAt: row.createdAt.toISOString(),
         updatedAt: row.updatedAt.toISOString(),
         deletedAt: row.deletedAt?.toISOString() ?? null,
@@ -235,6 +257,12 @@ export async function GET(request: Request) {
         .where(syncVersion === null ? eq(paymentPresets.userId, userId) : and(eq(paymentPresets.userId, userId), gt(paymentPresets.syncVersion, syncVersion)))
         .orderBy(asc(paymentPresets.syncVersion))
         .limit(limit);
+      const recurringSkipRows = await transaction
+        .select()
+        .from(recurringOccurrenceSkips)
+        .where(syncVersion === null ? eq(recurringOccurrenceSkips.userId, userId) : and(eq(recurringOccurrenceSkips.userId, userId), gt(recurringOccurrenceSkips.syncVersion, syncVersion)))
+        .orderBy(asc(recurringOccurrenceSkips.syncVersion))
+        .limit(limit);
       const paymentRows = await transaction
         .select()
         .from(payments)
@@ -254,6 +282,7 @@ export async function GET(request: Request) {
         ...paymentMethodRows.map(paymentMethodRecord),
         ...presetRows.map(presetRecord),
         ...recurringRows.map(recurringRecord),
+        ...recurringSkipRows.map(recurringSkipRecord),
         ...paymentRows.map(paymentRecord),
         ...settingsRows.map(settingsRecord),
       ];

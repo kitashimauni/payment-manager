@@ -3,7 +3,7 @@ import { addCalendarDays, nextOccurrenceDate, occurrencesThrough, recurringPayme
 import type { RecurringPayment } from "../src/lib/types";
 
 const rule: RecurringPayment = {
-  id: "rent", name: "Rent", amount: 100000, amountType: "fixed",
+  id: "rent", name: "Rent", amount: 100000, amountType: "fixed", recordingMode: "automatic",
   paymentMethodId: "cash", groupId: null, categoryId: null,
   startDate: "2024-01-31", endDate: null, frequency: "monthly", isActive: true,
   createdAt: "2024-01-01T00:00:00.000Z", updatedAt: "2024-01-01T00:00:00.000Z", deletedAt: null,
@@ -33,7 +33,7 @@ describe("Japan-local recurring schedule", () => {
 
   it("does not schedule stopped or ended rules while retaining historical occurrences", () => {
     expect(nextOccurrenceDate({ ...rule, isActive: false }, "2024-02-01")).toBeNull();
-    expect(occurrencesThrough({ ...rule, isActive: false }, "2024-01-01", "2024-02-29")).toHaveLength(2);
+    expect(occurrencesThrough({ startDate: rule.startDate, endDate: rule.endDate, frequency: rule.frequency }, "2024-01-01", "2024-02-29")).toHaveLength(2);
     expect(nextOccurrenceDate({ ...rule, endDate: "2024-02-29" }, "2024-02-29")).toBeNull();
   });
 

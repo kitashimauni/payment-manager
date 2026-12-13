@@ -1,5 +1,6 @@
 import type { OutboxOperationType } from "@/lib/types";
 import { MAX_PRESET_ITEMS } from "@/lib/payment-preset";
+import { recurringOccurrenceSkipId } from "@/lib/recurring";
 
 const operationTypes = [
   "PAYMENT_UPSERT",
@@ -10,6 +11,7 @@ const operationTypes = [
   "CATEGORY_DELETE",
   "RECURRING_UPSERT",
   "RECURRING_DELETE",
+  "RECURRING_SKIP_UPSERT",
   "PRESET_UPSERT",
   "PRESET_DELETE",
   "PAYMENT_METHOD_UPSERT",
@@ -43,6 +45,7 @@ export type RecurrencePushPayload = TimestampPayload & {
   name: string;
   amount: number | null;
   amountType: "fixed" | "variable";
+  recordingMode: "automatic" | "confirm";
   paymentMethodId: string;
   groupId: string | null;
   categoryId: string | null;
@@ -50,6 +53,13 @@ export type RecurrencePushPayload = TimestampPayload & {
   endDate: string | null;
   frequency: "weekly" | "monthly" | "yearly";
   isActive: boolean;
+};
+
+export type RecurringSkipPushPayload = TimestampPayload & {
+  id: string;
+  recurringPaymentId: string;
+  occurrenceDate: string;
+  isSkipped: boolean;
 };
 
 export type GroupPushPayload = TimestampPayload & {
@@ -107,6 +117,7 @@ export type PushPayload =
   | GroupPushPayload
   | CategoryPushPayload
   | RecurrencePushPayload
+  | RecurringSkipPushPayload
   | PresetPushPayload
   | PaymentMethodPushPayload
   | SettingsPushPayload;
@@ -124,6 +135,7 @@ export type PushOperation =
   | PushOperationBase<"GROUP_UPSERT" | "GROUP_DELETE", GroupPushPayload>
   | PushOperationBase<"CATEGORY_UPSERT" | "CATEGORY_DELETE", CategoryPushPayload>
   | PushOperationBase<"RECURRING_UPSERT" | "RECURRING_DELETE", RecurrencePushPayload>
+  | PushOperationBase<"RECURRING_SKIP_UPSERT", RecurringSkipPushPayload>
   | PushOperationBase<"PRESET_UPSERT" | "PRESET_DELETE", PresetPushPayload>
   | PushOperationBase<"PAYMENT_METHOD_UPSERT", PaymentMethodPushPayload>
   | PushOperationBase<"SETTINGS_UPSERT", SettingsPushPayload>;
@@ -234,6 +246,15 @@ function recurrencePayload(value: unknown): RecurrencePushPayload {
   if (payload.amountType !== "fixed" && payload.amountType !== "variable") {
     throw new PushValidationError("payload.amountType must be fixed or variable");
   }
+  const recordingMode = payload.recordingMode === undefined
+    ? payload.amountType === "variable" ? "confirm" : "automatic"
+    : payload.recordingMode;
+  if (recordingMode !== "automatic" && recordingMode !== "confirm") {
+    throw new PushValidationError("payload.recordingMode must be automatic or confirm");
+  }
+  if (payload.amountType === "variable" && recordingMode === "automatic") {
+    throw new PushValidationError("variable recurring rules require confirm recording");
+  }
   if (payload.frequency !== "weekly" && payload.frequency !== "monthly" && payload.frequency !== "yearly") {
     throw new PushValidationError("payload.frequency must be weekly, monthly or yearly");
   }
@@ -252,6 +273,7 @@ function recurrencePayload(value: unknown): RecurrencePushPayload {
     name,
     amount,
     amountType: payload.amountType,
+    recordingMode,
     paymentMethodId: stringValue(payload.paymentMethodId, "payload.paymentMethodId"),
     groupId: nullableString(payload.groupId, "payload.groupId"),
     categoryId: nullableString(payload.categoryId, "payload.categoryId"),
@@ -259,6 +281,26 @@ function recurrencePayload(value: unknown): RecurrencePushPayload {
     endDate,
     frequency: payload.frequency,
     isActive: booleanValue(payload.isActive, "payload.isActive"),
+  };
+}
+
+function recurringSkipPayload(value: unknown): RecurringSkipPushPayload {
+  const payload = record(value, "payload");
+  if (typeof payload.isSkipped !== "boolean") {
+    throw new PushValidationError("payload.isSkipped must be a boolean");
+  }
+  const recurringPaymentId = stringValue(payload.recurringPaymentId, "payload.recurringPaymentId");
+  const occurrenceDate = calendarDate(payload.occurrenceDate, "payload.occurrenceDate");
+  const expectedId = recurringOccurrenceSkipId(recurringPaymentId, occurrenceDate);
+  if (payload.id !== expectedId) {
+    throw new PushValidationError("payload.id must match the recurring occurrence skip identity");
+  }
+  return {
+    ...timestampPayload(payload, "payload"),
+    id: expectedId,
+    recurringPaymentId,
+    occurrenceDate,
+    isSkipped: payload.isSkipped,
   };
 }
 
@@ -418,6 +460,12 @@ function parseOperation(value: unknown): PushOperation {
     case "RECURRING_DELETE":
       {
         const payload = recurrencePayload(operation.payload);
+        assertEntityId(payload);
+        return { id, type, entityId, payload, createdAt };
+      }
+    case "RECURRING_SKIP_UPSERT":
+      {
+        const payload = recurringSkipPayload(operation.payload);
         assertEntityId(payload);
         return { id, type, entityId, payload, createdAt };
       }

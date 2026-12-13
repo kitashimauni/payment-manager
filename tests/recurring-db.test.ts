@@ -6,9 +6,9 @@ Object.defineProperty(windowMock, "indexedDB", { value: globalThis.indexedDB });
 Object.defineProperty(globalThis, "window", { value: windowMock, configurable: true });
 
 import {
-  applyRemoteChanges, getPayment, getRecurringPayment, getSyncState,
-  listOutbox, listPayments, listRecurringPayments, removeGroup, removePayment,
-  removeRecurringPayment, saveGroup, savePayment, saveRecurringPayment,
+  applyRemoteChanges, getPayment, getRecurringOccurrenceSkip, getRecurringPayment, getSyncState,
+  listOutbox, listPayments, listRecurringOccurrenceSkips, listRecurringPayments, removeGroup, removePayment,
+  removeRecurringPayment, saveGroup, savePayment, saveRecurringPayment, setRecurringOccurrenceSkipped,
 } from "../src/lib/db";
 import { createPayment } from "../src/lib/payment";
 import { recurringPaymentId } from "../src/lib/recurring";
@@ -16,7 +16,7 @@ import type { RecurringPayment } from "../src/lib/types";
 
 const timestamp = "2026-11-29T00:00:00.000Z";
 const rule: RecurringPayment = {
-  id: "recurring-local-test", name: "定期家賃", amount: 90000, amountType: "fixed",
+  id: "recurring-local-test", name: "定期家賃", amount: 90000, amountType: "fixed", recordingMode: "automatic",
   paymentMethodId: "default-method-0", groupId: null, categoryId: "fixed-category",
   startDate: "2026-01-31", endDate: null, frequency: "monthly", isActive: true,
   createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
@@ -84,6 +84,20 @@ describe("recurring IndexedDB / outbox / server pull", () => {
     expect(await getRecurringPayment("pulled-rule")).toMatchObject({ name: rule.name });
     expect(await getPayment(payment.id)).toMatchObject({ recurringPaymentId: rule.id, recurringOccurrenceDate: "2026-02-28" });
     expect((await listOutbox()).some((entry) => entry.entityId === payment.id)).toBe(false);
+  });
+
+  it("persists skip and unskip state with deterministic IDs and outbox entries", async () => {
+    const id = "recurring-skip:recurring-local-test:2026-04-30";
+    const skipped = await setRecurringOccurrenceSkipped(rule.id, "2026-04-30", true);
+    expect(skipped).toMatchObject({ id, isSkipped: true });
+    expect(await getRecurringOccurrenceSkip(id)).toMatchObject({ isSkipped: true });
+    expect(await listRecurringOccurrenceSkips()).toContainEqual(expect.objectContaining({ id, isSkipped: true }));
+    expect((await listOutbox()).some((entry) => entry.type === "RECURRING_SKIP_UPSERT" && entry.entityId === id)).toBe(true);
+
+    const unskipped = await setRecurringOccurrenceSkipped(rule.id, "2026-04-30", false);
+    expect(unskipped).toMatchObject({ id, isSkipped: false });
+    expect(await listRecurringOccurrenceSkips()).not.toContainEqual(expect.objectContaining({ id }));
+    expect(await listRecurringOccurrenceSkips(true)).toContainEqual(expect.objectContaining({ id, isSkipped: false }));
   });
 
   it("never revives a recurring tombstone and accepts authoritative deletions despite newer offline edits", async () => {
