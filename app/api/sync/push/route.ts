@@ -8,6 +8,7 @@ import {
   groups,
   payments,
   paymentMethods,
+  paymentPresets,
   recurringPayments,
   userSettings,
   users,
@@ -19,6 +20,7 @@ import {
   type GroupPushPayload,
   type PaymentMethodPushPayload,
   type PaymentPushPayload,
+  type PresetPushPayload,
   type PushOperation,
   type RecurrencePushPayload,
   type SettingsPushPayload,
@@ -94,6 +96,23 @@ function recurringChange(row: typeof recurringPayments.$inferSelect): PullChange
   };
 }
 
+function presetChange(row: typeof paymentPresets.$inferSelect): PullChange {
+  return {
+    type: row.deletedAt ? "PRESET_DELETE" : "PRESET_UPSERT",
+    entityId: row.id,
+    payload: {
+      id: row.id,
+      name: row.name,
+      items: row.items,
+      isActive: row.isActive,
+      statusUpdatedAt: row.statusUpdatedAt.toISOString(),
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+      deletedAt: row.deletedAt?.toISOString() ?? null,
+    },
+  };
+}
+
 function paymentMethodChange(row: typeof paymentMethods.$inferSelect): PullChange {
   return {
     type: "PAYMENT_METHOD_UPSERT",
@@ -152,6 +171,8 @@ function orderedOperations(operations: PushOperation[]) {
     "CATEGORY_UPSERT",
     "CATEGORY_DELETE",
     "PAYMENT_METHOD_UPSERT",
+    "PRESET_UPSERT",
+    "PRESET_DELETE",
     "RECURRING_UPSERT",
     "RECURRING_DELETE",
     "PAYMENT_UPSERT",
@@ -287,6 +308,9 @@ export async function POST(request: Request) {
           if (payload.status === "archived" || payload.deletedAt !== null) {
             await clearSelectedGroup(payload.id, date(payload.updatedAt));
           }
+          if (payload.deletedAt !== null) {
+            await clearPresetGroupReferences(payload.id, date(payload.updatedAt));
+          }
           return;
         }
 
@@ -344,6 +368,9 @@ export async function POST(request: Request) {
         if (effective.status === "archived" || effective.deletedAt !== null) {
           await clearSelectedGroup(effective.id, effective.updatedAt);
         }
+        if (effective.deletedAt !== null) {
+          await clearPresetGroupReferences(effective.id, effective.updatedAt);
+        }
 
         const lostValues = payload.name !== effective.name ||
           payload.status !== effective.status ||
@@ -371,6 +398,25 @@ export async function POST(request: Request) {
             syncVersion: nextSyncVersion(),
           })
           .where(and(eq(userSettings.userId, userId), eq(userSettings.currentGroupId, groupId)));
+      };
+
+      const clearPresetGroupReferences = async (groupId: string, updatedAt: Date) => {
+        const rows = await transaction
+          .select()
+          .from(paymentPresets)
+          .where(eq(paymentPresets.userId, userId));
+        for (const preset of rows) {
+          if (!preset.items.some((item) => item.groupId === groupId)) continue;
+          const [updated] = await transaction.update(paymentPresets)
+            .set({
+              items: preset.items.map((item) => item.groupId === groupId ? { ...item, groupId: null } : item),
+              updatedAt: new Date(Math.max(preset.updatedAt.getTime(), updatedAt.getTime())),
+              syncVersion: nextSyncVersion(),
+            })
+            .where(and(eq(paymentPresets.userId, userId), eq(paymentPresets.id, preset.id)))
+            .returning();
+          if (updated) staleChanges.push(presetChange(updated));
+        }
       };
 
       const savePaymentMethod = async (payload: PaymentMethodPushPayload) => {
@@ -442,6 +488,96 @@ export async function POST(request: Request) {
             .limit(1);
           if (!current) throw new Error("category conflict row disappeared");
           staleChanges.push(categoryChange(current));
+        }
+      };
+
+      const savePreset = async (payload: PresetPushPayload) => {
+        const items = [];
+        for (const item of payload.items) {
+          await assertPaymentMethodOwned(item.paymentMethodId);
+          let groupId = item.groupId;
+          if (groupId !== null) {
+            const group = await assertGroupOwned(groupId);
+            // Deleted groups must not remain referenced by exported presets.
+            if (group.deletedAt !== null) groupId = null;
+          }
+          if (item.categoryId !== null) await assertCategoryOwned(item.categoryId);
+          items.push({ ...item, groupId });
+        }
+        const groupCorrected = (candidate: PresetPushPayload["items"]) =>
+          candidate.some((item, index) => item.groupId !== payload.items[index]?.groupId);
+        const [current] = await transaction
+          .select()
+          .from(paymentPresets)
+          .where(and(eq(paymentPresets.userId, userId), eq(paymentPresets.id, payload.id)))
+          .limit(1);
+
+        if (!current) {
+          const [inserted] = await transaction.insert(paymentPresets).values({
+            id: payload.id,
+            userId,
+            name: payload.name,
+            items,
+            isActive: payload.isActive,
+            statusUpdatedAt: date(payload.statusUpdatedAt ?? payload.updatedAt),
+            createdAt: date(payload.createdAt),
+            updatedAt: date(payload.updatedAt),
+            deletedAt: payload.deletedAt === null ? null : date(payload.deletedAt),
+          }).returning();
+          if (groupCorrected(items)) staleChanges.push(presetChange(inserted));
+          return;
+        }
+
+        const nameTimestamp = date(payload.updatedAt);
+        const statusTimestamp = date(payload.statusUpdatedAt ?? payload.updatedAt);
+        const incomingDeletedAt = payload.deletedAt === null ? null : date(payload.deletedAt);
+        const nameWins = nameTimestamp.getTime() >= current.updatedAt.getTime();
+        const statusWins = statusTimestamp.getTime() >= current.statusUpdatedAt.getTime();
+        const nextName = nameWins ? payload.name : current.name;
+        const nextItems = nameWins ? items : current.items;
+        const nextIsActive = statusWins ? payload.isActive : current.isActive;
+        const nextDeletedAt = statusWins ? incomingDeletedAt : current.deletedAt;
+        const nextStatusUpdatedAt = statusWins ? statusTimestamp : current.statusUpdatedAt;
+        const nextUpdatedAt = new Date(Math.max(
+          current.updatedAt.getTime(),
+          nameTimestamp.getTime(),
+          statusTimestamp.getTime(),
+        ));
+        const changed = nextName !== current.name ||
+          JSON.stringify(nextItems) !== JSON.stringify(current.items) ||
+          nextIsActive !== current.isActive ||
+          nextDeletedAt?.getTime() !== current.deletedAt?.getTime() ||
+          nextStatusUpdatedAt.getTime() !== current.statusUpdatedAt.getTime() ||
+          nextUpdatedAt.getTime() !== current.updatedAt.getTime();
+        const effective = changed
+          ? (await transaction.update(paymentPresets)
+            .set({
+              name: nextName,
+              items: nextItems,
+              isActive: nextIsActive,
+              statusUpdatedAt: nextStatusUpdatedAt,
+              updatedAt: nextUpdatedAt,
+              deletedAt: nextDeletedAt,
+              syncVersion: nextSyncVersion(),
+            })
+            .where(and(eq(paymentPresets.userId, userId), eq(paymentPresets.id, payload.id)))
+            .returning())[0]
+          : current;
+        if (!effective) throw new Error("payment preset conflict row disappeared");
+
+        const lostValues = payload.name !== effective.name ||
+          JSON.stringify(items) !== JSON.stringify(effective.items) ||
+          payload.isActive !== effective.isActive ||
+          incomingDeletedAt?.getTime() !== effective.deletedAt?.getTime() ||
+          nameTimestamp.getTime() !== effective.updatedAt.getTime() ||
+          statusTimestamp.getTime() !== effective.statusUpdatedAt.getTime();
+        if (lostValues) {
+          if (!changed) {
+            await transaction.update(paymentPresets)
+              .set({ syncVersion: nextSyncVersion() })
+              .where(and(eq(paymentPresets.userId, userId), eq(paymentPresets.id, payload.id)));
+          }
+          staleChanges.push(presetChange(effective));
         }
       };
 
@@ -686,6 +822,10 @@ export async function POST(request: Request) {
             break;
           case "PAYMENT_METHOD_UPSERT":
             await savePaymentMethod(operation.payload);
+            break;
+          case "PRESET_UPSERT":
+          case "PRESET_DELETE":
+            await savePreset(operation.payload);
             break;
           case "RECURRING_UPSERT":
           case "RECURRING_DELETE":

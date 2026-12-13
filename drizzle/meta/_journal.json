@@ -50,6 +50,20 @@
       "when": 1797092016747,
       "tag": "0006_brown_tarot",
       "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797149114087,
+      "tag": "0007_melodic_mauler",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797150721092,
+      "tag": "0008_nostalgic_johnny_blaze",
+      "breakpoints": true
     }
   ]
 }

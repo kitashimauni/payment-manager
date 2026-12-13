@@ -1,11 +1,13 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
+  executePaymentPreset,
   getSettings,
   listCategories,
   listAllGroups,
   listPaymentMethods,
+  listPaymentPresets,
   listPayments,
   now,
   removePayment,
@@ -16,20 +18,45 @@ import {
   uuid,
 } from "@/lib/db";
 import { formatYen } from "@/lib/format";
-import type { Category, Group, Payment, PaymentMethod, UserSettings } from "@/lib/types";
+import type { Category, Group, Payment, PaymentMethod, PaymentPreset, UserSettings } from "@/lib/types";
 import { PaymentList } from "@/components/payment-list";
 import { AmountInput } from "@/components/amount-input";
 import { OfflineAwareLink } from "@/components/offline-aware-link";
 import { Toast } from "@/components/toast";
 import { warmOfflineRoutes } from "@/lib/pwa";
 import { createPayment } from "@/lib/payment";
+import { presetExecutionError, resolvePresetItems } from "@/lib/payment-preset";
 import { isPaymentVisible } from "@/lib/payment-search";
+import { isCivilDate, todayInJapan } from "@/lib/recurring";
+
+const PRESET_RUN_TOKEN_PREFIX = "payment-manager:preset-run:";
+
+function presetRunToken(presetId: string) {
+  try {
+    const stored = window.sessionStorage.getItem(`${PRESET_RUN_TOKEN_PREFIX}${presetId}`);
+    if (stored) return stored;
+    const token = uuid();
+    window.sessionStorage.setItem(`${PRESET_RUN_TOKEN_PREFIX}${presetId}`, token);
+    return token;
+  } catch {
+    return uuid();
+  }
+}
+
+function clearPresetRunToken(presetId: string) {
+  try {
+    window.sessionStorage.removeItem(`${PRESET_RUN_TOKEN_PREFIX}${presetId}`);
+  } catch {
+    // The in-memory execution guard still prevents double submission.
+  }
+}
 
 export default function HomePage() {
   const [methods, setMethods] = useState<PaymentMethod[]>([]);
   const [displayMethods, setDisplayMethods] = useState<PaymentMethod[]>([]);
   const [groups, setGroups] = useState<Group[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
+  const [presets, setPresets] = useState<PaymentPreset[]>([]);
   const [settings, setSettings] = useState<UserSettings | null>(null);
   const [recent, setRecent] = useState<Payment[]>([]);
   const [amount, setAmount] = useState("");
@@ -37,6 +64,15 @@ export default function HomePage() {
   const [isSecret, setIsSecret] = useState(false);
   const [selectedMethodId, setSelectedMethodId] = useState("");
   const [selectedCategoryId, setSelectedCategoryId] = useState("");
+  const [runPreset, setRunPreset] = useState<PaymentPreset | null>(null);
+  const [runDate, setRunDate] = useState(todayInJapan());
+  const [runAmounts, setRunAmounts] = useState<Record<string, string>>({});
+  const [runIncluded, setRunIncluded] = useState<Record<string, boolean>>({});
+  const [runExecutionId, setRunExecutionId] = useState("");
+  const [runPanelSeq, setRunPanelSeq] = useState(0);
+  const [presetBusy, setPresetBusy] = useState(false);
+  const presetInFlight = useRef(false);
+  const runPanelRef = useRef<HTMLElement | null>(null);
   const [toast, setToast] = useState<{ message: string; payment?: Payment } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -45,15 +81,28 @@ export default function HomePage() {
     () => groups.find((group) => group.status === "active" && group.id === settings?.currentGroupId),
     [groups, settings?.currentGroupId],
   );
+  const runOverrides = useMemo(() => Object.fromEntries((runPreset?.items ?? []).map((item) => [
+    item.id,
+    {
+      included: runIncluded[item.id] ?? true,
+      amount: Number(runAmounts[item.id] ?? item.amount),
+    },
+  ])), [runPreset, runIncluded, runAmounts]);
+  const resolvedRunItems = useMemo(
+    () => runPreset ? resolvePresetItems(runPreset, { paymentMethods: displayMethods, groups, categories }, runOverrides) : [],
+    [runPreset, displayMethods, groups, categories, runOverrides],
+  );
+  const runValidationError = runPreset ? presetExecutionError(resolvedRunItems) : null;
 
   async function refresh() {
     try {
       await seedDefaultData();
-      const [nextMethods, nextDisplayMethods, nextGroups, nextCategories, nextSettings, nextPayments] = await Promise.all([
+      const [nextMethods, nextDisplayMethods, nextGroups, nextCategories, nextPresets, nextSettings, nextPayments] = await Promise.all([
         listPaymentMethods(),
         listPaymentMethods(true),
         listAllGroups(),
         listCategories(true),
+        listPaymentPresets(),
         getSettings(),
         listPayments(),
       ]);
@@ -61,6 +110,8 @@ export default function HomePage() {
       setDisplayMethods(nextDisplayMethods);
       setGroups(nextGroups);
       setCategories(nextCategories);
+      setPresets(nextPresets);
+      setRunPreset((current) => current ? nextPresets.find((preset) => preset.id === current.id) ?? null : null);
       setSelectedCategoryId((current) => nextCategories.some((category) => category.id === current && category.isActive && !category.deletedAt) ? current : "");
       setSettings(nextSettings ?? null);
       setRecent(nextPayments.filter((payment) => isPaymentVisible(payment)).slice(0, 4));
@@ -87,6 +138,16 @@ export default function HomePage() {
       return () => window.clearTimeout(timer);
     }
   }, [toast]);
+
+  useEffect(() => {
+    if (runPanelSeq === 0) return;
+    const frame = window.requestAnimationFrame(() => {
+      const panel = runPanelRef.current;
+      panel?.scrollIntoView({ behavior: "smooth", block: "center" });
+      panel?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [runPanelSeq]);
 
   async function changeCurrentGroup(value: string) {
     if (!settings) return;
@@ -124,6 +185,61 @@ export default function HomePage() {
     void warmOfflineRoutes([`/payments/${payment.id}`]);
   }
 
+  function openPresetRun(preset: PaymentPreset) {
+    setRunPreset(preset);
+    setRunDate(todayInJapan());
+    setRunAmounts(Object.fromEntries(preset.items.map((item) => [item.id, String(item.amount)])));
+    setRunIncluded(Object.fromEntries(preset.items.map((item) => [item.id, true])));
+    setRunExecutionId(presetRunToken(preset.id));
+    setRunPanelSeq((current) => current + 1);
+    setError("");
+  }
+
+  async function performPresetRun(preset: PaymentPreset, items: typeof resolvedRunItems, executionId: string, date: string) {
+    if (presetInFlight.current) return;
+    if (!isCivilDate(date)) {
+      setError("登録日を確認してください。");
+      return;
+    }
+    presetInFlight.current = true;
+    setPresetBusy(true);
+    setError("");
+    try {
+      const timestamp = now();
+      const payments = await executePaymentPreset({
+        preset,
+        items,
+        executionId,
+        paidAt: new Date(`${date}T00:00:00.000+09:00`).toISOString(),
+        timestamp,
+      });
+      clearPresetRunToken(preset.id);
+      await refresh();
+      const total = payments.reduce((sum, payment) => sum + payment.amount, 0);
+      payments.forEach((payment) => void warmOfflineRoutes([`/payments/${payment.id}`]));
+      setToast({ message: `${preset.name}を${payments.length}件・${formatYen(total)}で登録しました` });
+      setRunPreset(null);
+      setRunExecutionId("");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "プリセットを登録できませんでした。");
+    } finally {
+      presetInFlight.current = false;
+      setPresetBusy(false);
+    }
+  }
+
+  function quickRunPreset(preset: PaymentPreset) {
+    if (presetInFlight.current) return;
+    const items = resolvePresetItems(preset, { paymentMethods: displayMethods, groups, categories });
+    const validation = presetExecutionError(items);
+    if (validation || items.some((item) => item.included && item.warnings.length > 0)) {
+      openPresetRun(preset);
+      if (validation) setError(validation);
+      return;
+    }
+    void performPresetRun(preset, items, presetRunToken(preset.id), todayInJapan());
+  }
+
   async function undo() {
     if (!toast?.payment) return;
     await removePayment(toast.payment.id);
@@ -151,6 +267,22 @@ export default function HomePage() {
               <option value="">なし</option>
               {groups.filter((group) => group.status === "active").map((group) => <option value={group.id} key={group.id}>{group.name}</option>)}
             </select>
+          </div>
+
+          <div className="preset-quick-block">
+            <div className="preset-quick-heading">
+              <span className="field-label">プリセット</span>
+              <OfflineAwareLink className="text-link" href="/presets">{presets.length > 0 ? "管理" : "作成"} →</OfflineAwareLink>
+            </div>
+            {presets.length === 0 ? <p className="helper-text">複数明細をまとめて登録するプリセットを作成できます。</p> : <div className="preset-quick-list">
+              {presets.map((preset) => <div className="preset-quick-row" key={preset.id}>
+                <button className="preset-quick-button" type="button" disabled={presetBusy} onClick={() => quickRunPreset(preset)}>
+                  <strong>{preset.name}</strong>
+                  <span>{preset.items.length}件 · {formatYen(preset.items.reduce((sum, item) => sum + item.amount, 0))}</span>
+                </button>
+                <button className="small-button ghost" type="button" disabled={presetBusy} onClick={() => openPresetRun(preset)}>確認</button>
+              </div>)}
+            </div>}
           </div>
 
           <div className="amount-wrap">
@@ -212,6 +344,21 @@ export default function HomePage() {
         </form>
 
         <aside className="side-stack">
+          {runPreset ? <section className="panel preset-run-panel" ref={runPanelRef} tabIndex={-1} aria-labelledby="preset-run-heading">
+            <div className="panel-heading"><h2 id="preset-run-heading">{runPreset.name}を登録</h2><button className="small-button" type="button" disabled={presetBusy} onClick={() => setRunPreset(null)}>閉じる</button></div>
+            <label className="field" htmlFor="preset-run-date"><span className="field-label">登録日</span><input id="preset-run-date" className="text-input" type="date" value={runDate} disabled={presetBusy} onChange={(event) => setRunDate(event.target.value)} /></label>
+            <ul className="preset-run-items">
+              {resolvedRunItems.map((item) => <li className={item.included ? "preset-run-item" : "preset-run-item excluded"} key={item.itemId}>
+                <label className="preset-run-toggle"><input type="checkbox" checked={item.included} disabled={presetBusy} onChange={(event) => setRunIncluded((current) => ({ ...current, [item.itemId]: event.target.checked }))} /><strong>{item.title || "名称未設定"}</strong></label>
+                <input className="text-input preset-run-amount" inputMode="numeric" pattern="[0-9]*" aria-label={`${item.title}の今回の金額`} value={runAmounts[item.itemId] ?? String(item.amount)} disabled={presetBusy || !item.included} onChange={(event) => setRunAmounts((current) => ({ ...current, [item.itemId]: event.target.value.replace(/[^0-9]/g, "") }))} />
+                {item.warnings.map((warning) => <p className="helper-text preset-run-warning" key={warning}>{warning}</p>)}
+                {item.error ? <p className="error-text preset-run-error">{item.error}</p> : null}
+              </li>)}
+            </ul>
+            {runValidationError ? <p className="error-text" role="alert">{runValidationError}</p> : null}
+            <p className="helper-text">保存済みのプリセット定義は変更されません。チェックを外した明細は登録されません。</p>
+            <button className="primary-button" type="button" disabled={presetBusy || Boolean(runValidationError)} onClick={() => void performPresetRun(runPreset, resolvedRunItems, runExecutionId, runDate)}>{presetBusy ? "登録中…" : "この内容で登録"}</button>
+          </section> : null}
           <section className="panel">
             <div className="panel-heading">
               <h2>最近の支払い</h2>

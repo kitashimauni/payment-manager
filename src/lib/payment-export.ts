@@ -1,4 +1,4 @@
-import type { Category, Group, Payment, PaymentMethod, RecurringPayment, UserSettings } from "./types";
+import type { Category, Group, Payment, PaymentMethod, PaymentPreset, RecurringPayment, UserSettings } from "./types";
 
 export type PaymentExportRecord = Payment & {
   groupName: string | null;
@@ -7,12 +7,13 @@ export type PaymentExportRecord = Payment & {
 };
 
 export type PaymentExportData = {
-  schemaVersion: 3;
+  schemaVersion: 4;
   exportedAt: string;
   payments: PaymentExportRecord[];
   groups: Group[];
   categories: Category[];
   recurringPayments: RecurringPayment[];
+  paymentPresets: PaymentPreset[];
   paymentMethods: PaymentMethod[];
   settings: UserSettings | null;
 };
@@ -46,9 +47,10 @@ export function buildPaymentExportData(
   exportedAt: string,
   categories: readonly Category[],
   recurringPayments: readonly RecurringPayment[] = [],
+  paymentPresets: readonly PaymentPreset[] = [],
 ): PaymentExportData {
   return {
-    schemaVersion: 3,
+    schemaVersion: 4,
     exportedAt,
     payments: payments
       // Preserve deleted recurring-payment tombstones in the JSON backup.
@@ -68,6 +70,7 @@ export function buildPaymentExportData(
     groups: [...groups],
     categories: [...categories],
     recurringPayments: [...recurringPayments],
+    paymentPresets: [...paymentPresets],
     paymentMethods: [...paymentMethods],
     settings,
   };

@@ -5,6 +5,7 @@ import type {
   OutboxOperationType,
   Payment,
   PaymentMethod,
+  PaymentPreset,
   RecurringPayment,
   SyncChange,
   SyncState,
@@ -13,17 +14,19 @@ import type {
 import { defaultPaymentMethods } from "./default-payment-methods";
 import { paymentMethodDrafts, type PaymentMethodDraft } from "./payment-method-draft";
 import { normalizePayment } from "./payment";
+import { buildPresetPayments, resolvePresetItems, type ResolvedPresetItem } from "./payment-preset";
 import { recurringPaymentId } from "./recurring";
 import { parseSyncPullResponse, parseSyncPushResponse } from "./sync";
 import type { PaymentExportData } from "./payment-export";
 
 const DB_NAME = "payment-manager-local";
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const STORE_NAMES = [
   "payments",
   "groups",
   "categories",
   "recurringPayments",
+  "paymentPresets",
   "paymentMethods",
   "settings",
   "outbox",
@@ -304,9 +307,46 @@ function mergeImportedGroup(incoming: Group, current: Group | undefined): Group 
   return changed ? next : null;
 }
 
+/**
+ * Preset content (name/items) and archive state have independent versions so a
+ * stale backup edit cannot revive an archived or deleted preset.
+ */
+function mergeImportedPreset(incoming: PaymentPreset, current: PaymentPreset | undefined): PaymentPreset | null {
+  if (!current) return incoming;
+  const instant = (value: string) => {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  const incomingNameAt = instant(incoming.updatedAt);
+  const currentNameAt = instant(current.updatedAt);
+  const incomingStatusAt = instant(incoming.statusUpdatedAt);
+  const currentStatusAt = instant(current.statusUpdatedAt);
+  const nameWins = incomingNameAt > currentNameAt;
+  const statusWins = incomingStatusAt > currentStatusAt;
+  const next: PaymentPreset = {
+    id: current.id,
+    name: nameWins ? incoming.name : current.name,
+    items: nameWins ? incoming.items : current.items,
+    isActive: statusWins ? incoming.isActive : current.isActive,
+    statusUpdatedAt: new Date(Math.max(currentStatusAt, incomingStatusAt)).toISOString(),
+    createdAt: current.createdAt,
+    updatedAt: new Date(Math.max(currentNameAt, currentStatusAt, incomingNameAt, incomingStatusAt)).toISOString(),
+    deletedAt: statusWins ? incoming.deletedAt : current.deletedAt,
+  };
+  const sameInstant = (left: string | null, right: string | null) => left === right ||
+    (left !== null && right !== null && instant(left) === instant(right));
+  const changed = next.name !== current.name ||
+    JSON.stringify(next.items) !== JSON.stringify(current.items) ||
+    next.isActive !== current.isActive ||
+    !sameInstant(next.statusUpdatedAt, current.statusUpdatedAt) ||
+    !sameInstant(next.updatedAt, current.updatedAt) ||
+    !sameInstant(next.deletedAt, current.deletedAt);
+  return changed ? next : null;
+}
+
 export function importPaymentBackup(data: PaymentExportData) {
   const changes: LocalDataChange[] = [];
-  return runWriteTransaction<PaymentImportResult>(["groups", "categories", "paymentMethods", "recurringPayments", "payments", "settings", "outbox"], (transaction, complete, fail) => {
+  return runWriteTransaction<PaymentImportResult>(["groups", "categories", "paymentMethods", "recurringPayments", "paymentPresets", "payments", "settings", "outbox"], (transaction, complete, fail) => {
     let applied = 0;
     let skipped = 0;
     const requests = [
@@ -314,6 +354,7 @@ export function importPaymentBackup(data: PaymentExportData) {
       ...data.categories.map((category) => ({ storeName: "categories" as const, value: category, upsert: "CATEGORY_UPSERT" as const, deleted: "CATEGORY_DELETE" as const })),
       ...data.paymentMethods.map((method) => ({ storeName: "paymentMethods" as const, value: method, upsert: "PAYMENT_METHOD_UPSERT" as const, deleted: undefined })),
       ...(data.recurringPayments ?? []).map((rule) => ({ storeName: "recurringPayments" as const, value: rule, upsert: "RECURRING_UPSERT" as const, deleted: "RECURRING_DELETE" as const })),
+      ...(data.paymentPresets ?? []).map((preset) => ({ storeName: "paymentPresets" as const, value: preset, upsert: "PRESET_UPSERT" as const, deleted: "PRESET_DELETE" as const })),
       ...data.payments.map((payment) => ({ storeName: "payments" as const, value: normalizePayment(payment), upsert: "PAYMENT_UPSERT" as const, deleted: "PAYMENT_DELETE" as const })),
     ];
 
@@ -353,6 +394,20 @@ export function importPaymentBackup(data: PaymentExportData) {
           const current = request.result as typeof value | undefined;
           if (storeName === "groups") {
             const merged = mergeImportedGroup(value as Group, current as Group | undefined);
+            if (!merged) {
+              skipped += 1;
+              finishRequest();
+              return;
+            }
+            transaction.objectStore(storeName).put(merged);
+            addOutboxOperation(transaction, merged.deletedAt ? deleted : upsert, merged.id, merged);
+            changes.push({ kind: storeName, entityId: merged.id, source: "local" });
+            applied += 1;
+            finishRequest();
+            return;
+          }
+          if (storeName === "paymentPresets") {
+            const merged = mergeImportedPreset(value as PaymentPreset, current as PaymentPreset | undefined);
             if (!merged) {
               skipped += 1;
               finishRequest();
@@ -617,6 +672,171 @@ export function removeRecurringPayment(id: string) {
   });
 }
 
+/** Archived presets remain available for editing and JSON backup. */
+export async function listPaymentPresets(includeArchived = false) {
+  const presets = await getAll<PaymentPreset>("paymentPresets");
+  return presets
+    .filter((preset) => includeArchived || (preset.isActive && !preset.deletedAt))
+    .sort((a, b) => a.name.localeCompare(b.name, "ja") || a.id.localeCompare(b.id));
+}
+
+export function getPaymentPreset(id: string) {
+  return get<PaymentPreset>("paymentPresets", id);
+}
+
+/**
+ * Save preset content without letting a stale editor resurrect an archive or
+ * tombstone. The latest row is re-read in the same transaction and only the
+ * name/items are applied; archive state always follows the latest row.
+ */
+export function savePaymentPreset(preset: PaymentPreset) {
+  return runWriteTransaction<PaymentPreset>(["paymentPresets", "outbox"], (transaction, complete, fail) => {
+    const store = transaction.objectStore("paymentPresets");
+    const request = store.get(preset.id);
+    request.onsuccess = () => {
+      try {
+        const current = request.result as PaymentPreset | undefined;
+        if (current?.deletedAt) throw new Error("削除済みのプリセットは編集できません。");
+        const saved: PaymentPreset = current
+          ? {
+            ...current,
+            name: preset.name,
+            items: preset.items,
+            updatedAt: nextTimestamp([current, preset]),
+          }
+          : {
+            ...preset,
+            statusUpdatedAt: preset.statusUpdatedAt ?? preset.updatedAt,
+          };
+        store.put(saved);
+        addOutboxOperation(transaction, saved.deletedAt ? "PRESET_DELETE" : "PRESET_UPSERT", saved.id, saved);
+        complete(saved);
+      } catch (cause) {
+        fail(cause);
+      }
+    };
+    request.onerror = () => fail(request.error ?? new Error("Payment preset lookup failed"));
+  }).then((saved) => {
+    notifyOutboxChanged();
+    notifyLocalDataChanged({ kind: "paymentPresets", entityId: saved.id, source: "local" });
+    return saved;
+  });
+}
+
+export function setPaymentPresetActive(id: string, isActive: boolean) {
+  return runWriteTransaction<boolean>(["paymentPresets", "outbox"], (transaction, complete, fail) => {
+    const request = transaction.objectStore("paymentPresets").get(id);
+    request.onsuccess = () => {
+      try {
+        const preset = request.result as PaymentPreset | undefined;
+        if (!preset || preset.deletedAt) {
+          complete(false);
+          return;
+        }
+        if (preset.isActive !== isActive) {
+          const timestamp = nextTimestamp([preset]);
+          const updated = { ...preset, isActive, updatedAt: timestamp, statusUpdatedAt: timestamp };
+          transaction.objectStore("paymentPresets").put(updated);
+          addOutboxOperation(transaction, "PRESET_UPSERT", id, updated);
+        }
+        complete(true);
+      } catch (cause) {
+        fail(cause);
+      }
+    };
+    request.onerror = () => fail(request.error ?? new Error("Payment preset lookup failed"));
+  }).then((changed) => {
+    if (changed) {
+      notifyOutboxChanged();
+      notifyLocalDataChanged({ kind: "paymentPresets", entityId: id, source: "local" });
+    }
+    return changed;
+  });
+}
+
+/**
+ * Record every included line as an independent Payment in one IndexedDB
+ * transaction. The stored preset and latest catalogs are re-read inside that
+ * transaction, so a stale tab cannot execute an archived/changed definition.
+ * `executionId` makes retries deterministic.
+ */
+export function executePaymentPreset({
+  preset,
+  items,
+  executionId,
+  paidAt,
+  timestamp,
+}: {
+  preset: PaymentPreset;
+  items: readonly ResolvedPresetItem[];
+  executionId: string;
+  paidAt: string;
+  timestamp: string;
+}) {
+  return runWriteTransaction<Payment[]>(["payments", "paymentPresets", "paymentMethods", "groups", "categories", "outbox"], (transaction, complete, fail) => {
+    let pending = 5;
+    let storedPreset: PaymentPreset | undefined;
+    let presets: PaymentPreset[] = [];
+    let paymentMethods: PaymentMethod[] = [];
+    let groups: Group[] = [];
+    let categories: Category[] = [];
+    let existingPayments: Payment[] = [];
+    const finishRead = () => {
+      pending -= 1;
+      if (pending > 0) return;
+      try {
+        storedPreset = presets.find((candidate) => candidate.id === preset.id);
+        if (!storedPreset || !storedPreset.isActive || storedPreset.deletedAt) {
+          throw new Error("アーカイブ済みのプリセットは登録できません。");
+        }
+        if (storedPreset.updatedAt !== preset.updatedAt || storedPreset.statusUpdatedAt !== preset.statusUpdatedAt) {
+          throw new Error("プリセットが変更されました。画面を再読み込みしてください。");
+        }
+        const overrides = Object.fromEntries(items.map((item) => [item.itemId, {
+          included: item.included,
+          amount: item.amount,
+        }]));
+        const resolved = resolvePresetItems(storedPreset, { paymentMethods, groups, categories }, overrides);
+        const payments = buildPresetPayments({ items: resolved, executionId, paidAt, timestamp });
+        const ids = new Set(payments.map((payment) => payment.id));
+        const existing = new Map(existingPayments
+          .filter((payment) => ids.has(payment.id))
+          .map((payment) => [payment.id, payment]));
+        if (existing.size > 0) {
+          if (existing.size !== payments.length) throw new Error("プリセットの登録状態が不整合です。画面を再読み込みしてください。");
+          complete(payments.map((payment) => existing.get(payment.id)!));
+          return;
+        }
+        const store = transaction.objectStore("payments");
+        payments.forEach((payment) => {
+          store.put(payment);
+          addOutboxOperation(transaction, "PAYMENT_UPSERT", payment.id, payment);
+        });
+        complete(payments);
+      } catch (cause) {
+        fail(cause);
+      }
+    };
+    const readAll = <T>(storeName: StoreName, onSuccess: (values: T[]) => void) => {
+      const request = transaction.objectStore(storeName).getAll();
+      request.onsuccess = () => {
+        onSuccess(request.result as T[]);
+        finishRead();
+      };
+      request.onerror = () => fail(request.error ?? new Error(`${storeName} lookup failed`));
+    };
+    readAll<PaymentPreset>("paymentPresets", (values) => { presets = values; });
+    readAll<PaymentMethod>("paymentMethods", (values) => { paymentMethods = values; });
+    readAll<Group>("groups", (values) => { groups = values; });
+    readAll<Category>("categories", (values) => { categories = values; });
+    readAll<Payment>("payments", (values) => { existingPayments = values; });
+  }).then((saved) => {
+    notifyOutboxChanged();
+    saved.forEach((payment) => notifyLocalDataChanged({ kind: "payments", entityId: payment.id, source: "local" }));
+    return saved;
+  });
+}
+
 /** Logical deletion only: references from historical payments are retained. */
 export function removeCategory(id: string) {
   return runWriteTransaction(["categories", "outbox"], (transaction, complete, fail) => {
@@ -710,17 +930,19 @@ export function saveGroup(group: Group) {
 }
 
 export function removeGroup(id: string) {
-  return runWriteTransaction<LocalDataChange[]>(["groups", "payments", "recurringPayments", "settings", "outbox"], (transaction, complete, fail) => {
+  return runWriteTransaction<LocalDataChange[]>(["groups", "payments", "recurringPayments", "paymentPresets", "settings", "outbox"], (transaction, complete, fail) => {
     const groupRequest = transaction.objectStore("groups").get(id);
     const paymentsRequest = transaction.objectStore("payments").getAll();
     const recurringRequest = transaction.objectStore("recurringPayments").getAll();
+    const presetsRequest = transaction.objectStore("paymentPresets").getAll();
     const settingsRequest = transaction.objectStore("settings").get("local");
     let group: Group | undefined;
     let payments: Payment[] = [];
     let recurringRules: RecurringPayment[] = [];
+    let paymentPresets: PaymentPreset[] = [];
     let settings: UserSettings | undefined;
     const changes: LocalDataChange[] = [];
-    let pendingRequests = 4;
+    let pendingRequests = 5;
 
     const finishRead = () => {
       pendingRequests -= 1;
@@ -750,6 +972,19 @@ export function removeGroup(id: string) {
             transaction.objectStore("recurringPayments").put(ungrouped);
             addOutboxOperation(transaction, "RECURRING_UPSERT", rule.id, ungrouped);
             changes.push({ kind: "recurringPayments", entityId: rule.id, source: "local" });
+          });
+
+        paymentPresets
+          .filter((preset) => !preset.deletedAt && preset.items.some((item) => item.groupId === id))
+          .forEach((preset) => {
+            const ungrouped = {
+              ...preset,
+              items: preset.items.map((item) => item.groupId === id ? { ...item, groupId: null } : item),
+              updatedAt: nextTimestamp([preset]),
+            };
+            transaction.objectStore("paymentPresets").put(ungrouped);
+            addOutboxOperation(transaction, "PRESET_UPSERT", preset.id, ungrouped);
+            changes.push({ kind: "paymentPresets", entityId: preset.id, source: "local" });
           });
 
         const deleted = { ...normalizeGroup(group), status: "archived" as const, deletedAt: groupTimestamp, updatedAt: groupTimestamp, statusUpdatedAt: groupTimestamp };
@@ -782,6 +1017,11 @@ export function removeGroup(id: string) {
       finishRead();
     };
     recurringRequest.onerror = () => fail(recurringRequest.error ?? new Error("Recurring rule lookup failed"));
+    presetsRequest.onsuccess = () => {
+      paymentPresets = presetsRequest.result as PaymentPreset[];
+      finishRead();
+    };
+    presetsRequest.onerror = () => fail(presetsRequest.error ?? new Error("Payment preset lookup failed"));
     settingsRequest.onsuccess = () => {
       settings = settingsRequest.result as UserSettings | undefined;
       finishRead();
@@ -1099,7 +1339,7 @@ export async function getSyncState() {
   };
 }
 
-type LocalSyncEntity = Group | Category | RecurringPayment | PaymentMethod | Payment | UserSettings;
+type LocalSyncEntity = Group | Category | RecurringPayment | PaymentPreset | PaymentMethod | Payment | UserSettings;
 
 function changeEntityKey(change: SyncChange) {
   switch (change.type) {
@@ -1112,6 +1352,9 @@ function changeEntityKey(change: SyncChange) {
     case "RECURRING_UPSERT":
     case "RECURRING_DELETE":
       return `recurring:${change.entityId}`;
+    case "PRESET_UPSERT":
+    case "PRESET_DELETE":
+      return `preset:${change.entityId}`;
     case "PAYMENT_METHOD_UPSERT":
       return `payment-method:${change.entityId}`;
     case "PAYMENT_UPSERT":
@@ -1133,6 +1376,9 @@ function outboxEntityKey(entry: OutboxEntry) {
     case "RECURRING_UPSERT":
     case "RECURRING_DELETE":
       return `recurring:${entry.entityId}`;
+    case "PRESET_UPSERT":
+    case "PRESET_DELETE":
+      return `preset:${entry.entityId}`;
     case "PAYMENT_METHOD_UPSERT":
       return `payment-method:${entry.entityId}`;
     case "PAYMENT_UPSERT":
@@ -1154,6 +1400,9 @@ function remoteEntity(change: SyncChange): { storeName: LocalEntityStoreName; va
     case "RECURRING_UPSERT":
     case "RECURRING_DELETE":
       return { storeName: "recurringPayments", value: change.payload };
+    case "PRESET_UPSERT":
+    case "PRESET_DELETE":
+      return { storeName: "paymentPresets", value: change.payload };
     case "PAYMENT_METHOD_UPSERT":
       return { storeName: "paymentMethods", value: change.payload };
     case "PAYMENT_UPSERT":
@@ -1176,12 +1425,13 @@ function shouldApplyRemote(local: LocalSyncEntity | undefined, remote: LocalSync
 
 export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | null, baseSyncState: SyncState) {
   return runWriteTransaction<LocalDataChange[]>(
-    ["payments", "groups", "categories", "recurringPayments", "paymentMethods", "settings", "outbox", "syncState"],
+    ["payments", "groups", "categories", "recurringPayments", "paymentPresets", "paymentMethods", "settings", "outbox", "syncState"],
     (transaction, complete, fail) => {
-      let pendingReads = 8;
+      let pendingReads = 9;
       let groups: Group[] = [];
       let categories: Category[] = [];
       let recurringRules: RecurringPayment[] = [];
+      let paymentPresets: PaymentPreset[] = [];
       let paymentMethods: PaymentMethod[] = [];
       let payments: Payment[] = [];
       let settings: UserSettings[] = [];
@@ -1197,6 +1447,7 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
           groups.forEach((value) => localByKey.set(`group:${value.id}`, value));
           categories.forEach((value) => localByKey.set(`category:${value.id}`, value));
           recurringRules.forEach((value) => localByKey.set(`recurring:${value.id}`, value));
+          paymentPresets.forEach((value) => localByKey.set(`preset:${value.id}`, value));
           paymentMethods.forEach((value) => localByKey.set(`payment-method:${value.id}`, value));
           payments.forEach((value) => localByKey.set(`payment:${value.id}`, value));
           settings.forEach((value) => localByKey.set("settings:local", value));
@@ -1275,6 +1526,7 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
       readAll<Group>("groups", (values) => { groups = values; });
       readAll<Category>("categories", (values) => { categories = values; });
       readAll<RecurringPayment>("recurringPayments", (values) => { recurringRules = values; });
+      readAll<PaymentPreset>("paymentPresets", (values) => { paymentPresets = values; });
       readAll<PaymentMethod>("paymentMethods", (values) => { paymentMethods = values; });
       readAll<Payment>("payments", (values) => { payments = values; });
       readAll<UserSettings>("settings", (values) => { settings = values; });

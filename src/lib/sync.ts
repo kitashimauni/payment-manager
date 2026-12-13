@@ -1,5 +1,6 @@
 import type { SyncChange, SyncPullResponse, SyncPushResponse } from "./types";
 import { isCivilDate } from "./recurring";
+import { MAX_PRESET_ITEMS } from "./payment-preset";
 
 export class SyncResponseValidationError extends Error {
   constructor(message: string) {
@@ -125,6 +126,50 @@ function recurringChange(type: "RECURRING_UPSERT" | "RECURRING_DELETE", entityId
   } };
 }
 
+function presetChange(type: "PRESET_UPSERT" | "PRESET_DELETE", entityId: string, value: unknown): SyncChange {
+  const payload = record(value, "change.payload");
+  if (payload.id !== entityId) throw new SyncResponseValidationError("change.entityId must match payload.id");
+  const name = stringValue(payload.name, "change.payload.name", 80);
+  if (!name.trim()) throw new SyncResponseValidationError("change.payload.name must not be blank");
+  if (!Array.isArray(payload.items) || payload.items.length === 0 || payload.items.length > MAX_PRESET_ITEMS) {
+    throw new SyncResponseValidationError(`change.payload.items must contain 1-${MAX_PRESET_ITEMS} items`);
+  }
+  if (typeof payload.isActive !== "boolean") throw new SyncResponseValidationError("change.payload.isActive must be a boolean");
+  const itemIds = new Set<string>();
+  const items = payload.items.map((value, index) => {
+    const item = record(value, `change.payload.items[${index}]`);
+    const id = stringValue(item.id, `change.payload.items[${index}].id`, 100);
+    if (itemIds.has(id)) throw new SyncResponseValidationError("change.payload.items must not contain duplicate IDs");
+    itemIds.add(id);
+    const title = stringValue(item.title, `change.payload.items[${index}].title`, 200);
+    if (!title.trim()) throw new SyncResponseValidationError(`change.payload.items[${index}].title must not be blank`);
+    return {
+      id,
+      title,
+      amount: positiveInteger(item.amount, `change.payload.items[${index}].amount`),
+      paymentMethodId: stringValue(item.paymentMethodId, `change.payload.items[${index}].paymentMethodId`),
+      categoryId: nullableString(item.categoryId, `change.payload.items[${index}].categoryId`),
+      groupId: nullableString(item.groupId, `change.payload.items[${index}].groupId`),
+      isSecret: item.isSecret === undefined ? false : booleanValue(item.isSecret, `change.payload.items[${index}].isSecret`),
+    };
+  });
+  const timestampsValue = timestamps(payload, "change.payload");
+  return {
+    type,
+    entityId,
+    payload: {
+      ...timestampsValue,
+      id: stringValue(payload.id, "change.payload.id"),
+      name,
+      items,
+      isActive: payload.isActive,
+      statusUpdatedAt: payload.statusUpdatedAt === undefined
+        ? timestampsValue.updatedAt
+        : isoDate(payload.statusUpdatedAt, "change.payload.statusUpdatedAt"),
+    },
+  };
+}
+
 function groupChange(type: "GROUP_UPSERT" | "GROUP_DELETE", entityId: string, value: unknown): SyncChange {
   const payload = record(value, "change.payload");
   if (payload.id !== entityId) throw new SyncResponseValidationError("change.entityId must match payload.id");
@@ -219,6 +264,9 @@ function parseChange(value: unknown): SyncChange {
     case "RECURRING_UPSERT":
     case "RECURRING_DELETE":
       return recurringChange(type, entityId, change.payload);
+    case "PRESET_UPSERT":
+    case "PRESET_DELETE":
+      return presetChange(type, entityId, change.payload);
     case "PAYMENT_UPSERT":
     case "PAYMENT_DELETE":
       return paymentChange(type, entityId, change.payload);

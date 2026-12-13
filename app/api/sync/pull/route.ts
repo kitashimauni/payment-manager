@@ -2,7 +2,7 @@ import { and, asc, eq, gt } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { resolveSyncPrincipal } from "@/server/sync/principal";
 import { db } from "@/server/db/client";
-import { categories, groups, payments, paymentMethods, recurringPayments, userSettings, users } from "@/server/db/schema";
+import { categories, groups, payments, paymentMethods, paymentPresets, recurringPayments, userSettings, users } from "@/server/db/schema";
 import {
   compareSyncPositions,
   decodeCursor,
@@ -109,6 +109,28 @@ function recurringRecord(row: typeof recurringPayments.$inferSelect): PullRecord
   };
 }
 
+function presetRecord(row: typeof paymentPresets.$inferSelect): PullRecord {
+  return {
+    kind: "paymentPresets",
+    id: row.id,
+    syncVersion: row.syncVersion,
+    change: {
+      type: row.deletedAt ? "PRESET_DELETE" : "PRESET_UPSERT",
+      entityId: row.id,
+      payload: {
+        id: row.id,
+        name: row.name,
+        items: row.items,
+        isActive: row.isActive,
+        statusUpdatedAt: row.statusUpdatedAt.toISOString(),
+        createdAt: row.createdAt.toISOString(),
+        updatedAt: row.updatedAt.toISOString(),
+        deletedAt: row.deletedAt?.toISOString() ?? null,
+      },
+    },
+  };
+}
+
 function paymentRecord(row: typeof payments.$inferSelect): PullRecord {
   return {
     kind: "payments",
@@ -207,6 +229,12 @@ export async function GET(request: Request) {
         .where(syncVersion === null ? eq(recurringPayments.userId, userId) : and(eq(recurringPayments.userId, userId), gt(recurringPayments.syncVersion, syncVersion)))
         .orderBy(asc(recurringPayments.syncVersion))
         .limit(limit);
+      const presetRows = await transaction
+        .select()
+        .from(paymentPresets)
+        .where(syncVersion === null ? eq(paymentPresets.userId, userId) : and(eq(paymentPresets.userId, userId), gt(paymentPresets.syncVersion, syncVersion)))
+        .orderBy(asc(paymentPresets.syncVersion))
+        .limit(limit);
       const paymentRows = await transaction
         .select()
         .from(payments)
@@ -224,6 +252,7 @@ export async function GET(request: Request) {
         ...groupRows.map(groupRecord),
         ...categoryRows.map(categoryRecord),
         ...paymentMethodRows.map(paymentMethodRecord),
+        ...presetRows.map(presetRecord),
         ...recurringRows.map(recurringRecord),
         ...paymentRows.map(paymentRecord),
         ...settingsRows.map(settingsRecord),

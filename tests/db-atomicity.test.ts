@@ -10,6 +10,7 @@ import {
   getCategory,
   getGroup,
   getPayment,
+  getPaymentPreset,
   getSettings,
   getSyncState,
   listGroups,
@@ -23,6 +24,9 @@ import {
   removeCategory,
   removePayment,
   saveGroup,
+  savePaymentPreset,
+  executePaymentPreset,
+  setPaymentPresetActive,
   saveCategory,
   savePayment,
   savePaymentMethod,
@@ -39,8 +43,9 @@ import {
   trySync,
 } from "../src/lib/db";
 import { paymentMethodDraftChangeCount, paymentMethodDrafts } from "../src/lib/payment-method-draft";
-import type { Category, Payment, PaymentMethod } from "../src/lib/types";
+import type { Category, Payment, PaymentMethod, PaymentPreset } from "../src/lib/types";
 import { createPayment } from "../src/lib/payment";
+import type { ResolvedPresetItem } from "../src/lib/payment-preset";
 
 const databaseName = "payment-manager-local";
 
@@ -77,6 +82,21 @@ function group(id: string) {
 function category(id: string): Category {
   const timestamp = "2026-01-01T00:00:00.000Z";
   return { id, name: "交通費", isActive: true, createdAt: timestamp, updatedAt: timestamp, deletedAt: null };
+}
+
+async function deleteStoredPaymentMethod(id: string) {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(databaseName);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction("paymentMethods", "readwrite");
+    transaction.objectStore("paymentMethods").delete(id);
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error);
+  });
+  db.close();
 }
 
 describe("IndexedDB entity/outbox atomicity", () => {
@@ -116,6 +136,134 @@ describe("IndexedDB entity/outbox atomicity", () => {
 
     expect(await getPayment(saved.id)).toEqual(saved);
     expect((await listOutbox()).some((entry) => entry.entityId === saved.id && entry.type === "PAYMENT_UPSERT")).toBe(true);
+  });
+
+  it("records preset lines atomically and deduplicates the same execution token", async () => {
+    const timestamp = "2026-09-09T12:00:00.000Z";
+    const preset: PaymentPreset = {
+      id: "atomic-preset",
+      name: "通勤",
+      items: [
+        { id: "out", title: "行き", amount: 210, paymentMethodId: "preset-method", groupId: null, categoryId: null, isSecret: false },
+        { id: "back", title: "帰り", amount: 250, paymentMethodId: "preset-method", groupId: null, categoryId: null, isSecret: false },
+      ],
+      isActive: true,
+      statusUpdatedAt: timestamp,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      deletedAt: null,
+    };
+    const items: ResolvedPresetItem[] = preset.items.map((item) => ({
+      itemId: item.id,
+      title: item.title,
+      amount: item.amount,
+      paymentMethodId: item.paymentMethodId,
+      groupId: item.groupId,
+      categoryId: item.categoryId,
+      isSecret: item.isSecret,
+      included: true,
+      warnings: [],
+      error: null,
+    }));
+    await savePaymentPreset(preset);
+    await savePaymentMethod({
+      id: "preset-method", name: "現金", sortOrder: 0, isActive: true,
+      createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    });
+
+    const first = await executePaymentPreset({
+      preset,
+      items,
+      executionId: "execution-1",
+      paidAt: "2026-09-09T15:00:00.000Z",
+      timestamp,
+    });
+    expect(first.map((payment) => payment.id)).toEqual([
+      "preset:execution-1:out",
+      "preset:execution-1:back",
+    ]);
+    expect(await listPayments()).toEqual(expect.arrayContaining(first));
+    const outboxAfterFirst = (await listOutbox()).filter((entry) => first.some((payment) => payment.id === entry.entityId));
+    expect(outboxAfterFirst).toHaveLength(2);
+    expect(outboxAfterFirst.every((entry) => entry.type === "PAYMENT_UPSERT")).toBe(true);
+
+    const retried = await executePaymentPreset({
+      preset,
+      items,
+      executionId: "execution-1",
+      paidAt: "2026-09-10T15:00:00.000Z",
+      timestamp,
+    });
+    expect(retried).toEqual(first);
+    expect((await listOutbox()).filter((entry) => first.some((payment) => payment.id === entry.entityId))).toHaveLength(2);
+
+    const intentionalRerun = await executePaymentPreset({
+      preset,
+      items,
+      executionId: "execution-2",
+      paidAt: "2026-09-09T15:00:00.000Z",
+      timestamp,
+    });
+    expect(intentionalRerun).toHaveLength(2);
+    expect((await listPayments()).filter((payment) => payment.id.startsWith("preset:"))).toHaveLength(4);
+    await deleteStoredPaymentMethod("preset-method");
+  });
+
+  it("rolls back every preset line when an outbox write fails", async () => {
+    const timestamp = "2026-09-09T12:00:00.000Z";
+    const preset: PaymentPreset = {
+      id: "rollback-preset", name: "失敗", isActive: true, statusUpdatedAt: timestamp,
+      items: [{ id: "line", title: "明細", amount: 500, paymentMethodId: "preset-method", groupId: null, categoryId: null, isSecret: false }],
+      createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    };
+    const items: ResolvedPresetItem[] = [{
+      itemId: "line", title: "明細", amount: 500, paymentMethodId: "preset-method",
+      groupId: null, categoryId: null, isSecret: false, included: true, warnings: [], error: null,
+    }];
+    await savePaymentPreset(preset);
+    await savePaymentMethod({
+      id: "preset-method", name: "現金", sortOrder: 0, isActive: true,
+      createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    });
+    const add = vi.spyOn(IDBObjectStore.prototype, "add").mockImplementation(function (this: IDBObjectStore, value) {
+      if (value.type === "PAYMENT_UPSERT") throw new Error("simulated preset outbox failure");
+      return IDBObjectStore.prototype.put.call(this, value);
+    });
+    try {
+      await expect(executePaymentPreset({
+        preset, items, executionId: "rollback-run", paidAt: timestamp, timestamp,
+      })).rejects.toThrow("simulated preset outbox failure");
+    } finally {
+      add.mockRestore();
+    }
+    expect(await getPayment("preset:rollback-run:line")).toBeUndefined();
+    expect((await listOutbox()).some((entry) => entry.entityId === "preset:rollback-run:line")).toBe(false);
+    await deleteStoredPaymentMethod("preset-method");
+  });
+
+  it("keeps a concurrent tab's archive when saving stale preset content", async () => {
+    const timestamp = "2026-09-09T12:00:00.000Z";
+    const preset: PaymentPreset = {
+      id: "stale-preset", name: "初期", isActive: true, statusUpdatedAt: timestamp,
+      items: [{ id: "line", title: "明細", amount: 100, paymentMethodId: "preset-method", groupId: null, categoryId: null, isSecret: false }],
+      createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    };
+    await savePaymentPreset(preset);
+    await setPaymentPresetActive(preset.id, false);
+    const archived = await getPaymentPreset(preset.id);
+    if (!archived) throw new Error("archived preset was not stored");
+
+    await savePaymentPreset({
+      ...preset,
+      name: "別タブの名前",
+      updatedAt: "2026-09-09T13:00:00.000Z",
+    });
+    expect(await getPaymentPreset(preset.id)).toMatchObject({
+      name: "別タブの名前",
+      isActive: false,
+      statusUpdatedAt: archived.statusUpdatedAt,
+      deletedAt: null,
+    });
   });
 
   it("defaults an old IndexedDB payment without a secret flag to false", async () => {
@@ -311,10 +459,16 @@ describe("IndexedDB entity/outbox atomicity", () => {
   it("creates groups, toggles the current group, and unlinks payments on deletion", async () => {
     const createdGroup = group("group-flow");
     const groupedPayment = { ...payment("group-flow-payment"), groupId: createdGroup.id };
+    const preset: PaymentPreset = {
+      id: "group-flow-preset", name: "旅行セット", isActive: true, statusUpdatedAt: createdGroup.updatedAt,
+      items: [{ id: "line", title: "入場料", amount: 800, paymentMethodId: "default-method-0", groupId: createdGroup.id, categoryId: null, isSecret: false }],
+      createdAt: createdGroup.createdAt, updatedAt: createdGroup.updatedAt, deletedAt: null,
+    };
     const initialSettings = { id: "local" as const, currentGroupId: null, createdAt: createdGroup.createdAt, updatedAt: createdGroup.updatedAt };
 
     await saveGroup(createdGroup);
     await savePayment(groupedPayment);
+    await savePaymentPreset(preset);
     await saveSettings(initialSettings);
 
     expect(await listGroups()).toContainEqual(createdGroup);
@@ -328,9 +482,11 @@ describe("IndexedDB entity/outbox atomicity", () => {
 
     expect(await getGroup(createdGroup.id)).toMatchObject({ id: createdGroup.id, status: "archived", deletedAt: expect.any(String) });
     expect((await getPayment(groupedPayment.id))?.groupId).toBeNull();
+    expect((await getPaymentPreset(preset.id))?.items[0].groupId).toBeNull();
     expect((await getSettings())?.currentGroupId).toBeNull();
     expect((await listGroups()).some((item) => item.id === createdGroup.id)).toBe(false);
     expect((await listOutbox()).some((entry) => entry.entityId === createdGroup.id && entry.type === "GROUP_DELETE")).toBe(true);
+    expect((await listOutbox()).some((entry) => entry.entityId === preset.id && entry.type === "PRESET_UPSERT")).toBe(true);
   });
 
   it("maintains independent category and group associations across archive and logical category delete", async () => {

@@ -1,4 +1,5 @@
 import type { OutboxOperationType } from "@/lib/types";
+import { MAX_PRESET_ITEMS } from "@/lib/payment-preset";
 
 const operationTypes = [
   "PAYMENT_UPSERT",
@@ -9,6 +10,8 @@ const operationTypes = [
   "CATEGORY_DELETE",
   "RECURRING_UPSERT",
   "RECURRING_DELETE",
+  "PRESET_UPSERT",
+  "PRESET_DELETE",
   "PAYMENT_METHOD_UPSERT",
   "SETTINGS_UPSERT",
 ] as const satisfies readonly OutboxOperationType[];
@@ -60,6 +63,25 @@ export type GroupPushPayload = TimestampPayload & {
   statusUpdatedAt?: string;
 };
 
+export type PresetItemPushPayload = {
+  id: string;
+  title: string;
+  amount: number;
+  paymentMethodId: string;
+  categoryId: string | null;
+  groupId: string | null;
+  isSecret: boolean;
+};
+
+export type PresetPushPayload = TimestampPayload & {
+  id: string;
+  name: string;
+  items: PresetItemPushPayload[];
+  isActive: boolean;
+  /** Optional for payloads created before preset status versioning. */
+  statusUpdatedAt?: string;
+};
+
 export type PaymentMethodPushPayload = TimestampPayload & {
   id: string;
   name: string;
@@ -85,6 +107,7 @@ export type PushPayload =
   | GroupPushPayload
   | CategoryPushPayload
   | RecurrencePushPayload
+  | PresetPushPayload
   | PaymentMethodPushPayload
   | SettingsPushPayload;
 
@@ -101,6 +124,7 @@ export type PushOperation =
   | PushOperationBase<"GROUP_UPSERT" | "GROUP_DELETE", GroupPushPayload>
   | PushOperationBase<"CATEGORY_UPSERT" | "CATEGORY_DELETE", CategoryPushPayload>
   | PushOperationBase<"RECURRING_UPSERT" | "RECURRING_DELETE", RecurrencePushPayload>
+  | PushOperationBase<"PRESET_UPSERT" | "PRESET_DELETE", PresetPushPayload>
   | PushOperationBase<"PAYMENT_METHOD_UPSERT", PaymentMethodPushPayload>
   | PushOperationBase<"SETTINGS_UPSERT", SettingsPushPayload>;
 
@@ -238,6 +262,46 @@ function recurrencePayload(value: unknown): RecurrencePushPayload {
   };
 }
 
+function presetPayload(value: unknown): PresetPushPayload {
+  const payload = record(value, "payload");
+  if (typeof payload.isActive !== "boolean") {
+    throw new PushValidationError("payload.isActive must be a boolean");
+  }
+  const name = stringValue(payload.name, "payload.name", 80);
+  if (!name.trim()) throw new PushValidationError("payload.name must not be blank");
+  if (!Array.isArray(payload.items) || payload.items.length === 0 || payload.items.length > MAX_PRESET_ITEMS) {
+    throw new PushValidationError(`payload.items must contain 1-${MAX_PRESET_ITEMS} items`);
+  }
+  const itemIds = new Set<string>();
+  const items = payload.items.map((value, index) => {
+    const item = record(value, `payload.items[${index}]`);
+    const id = stringValue(item.id, `payload.items[${index}].id`, 100);
+    if (itemIds.has(id)) throw new PushValidationError("payload.items must not contain duplicate IDs");
+    itemIds.add(id);
+    const title = stringValue(item.title, `payload.items[${index}].title`, 200);
+    if (!title.trim()) throw new PushValidationError(`payload.items[${index}].title must not be blank`);
+    return {
+      id,
+      title,
+      amount: positiveInteger(item.amount, `payload.items[${index}].amount`),
+      paymentMethodId: stringValue(item.paymentMethodId, `payload.items[${index}].paymentMethodId`),
+      categoryId: nullableString(item.categoryId, `payload.items[${index}].categoryId`),
+      groupId: nullableString(item.groupId, `payload.items[${index}].groupId`),
+      isSecret: item.isSecret === undefined ? false : booleanValue(item.isSecret, `payload.items[${index}].isSecret`),
+    } satisfies PresetItemPushPayload;
+  });
+  return {
+    ...timestampPayload(payload, "payload"),
+    id: stringValue(payload.id, "payload.id"),
+    name,
+    items,
+    isActive: payload.isActive,
+    ...(payload.statusUpdatedAt === undefined
+      ? {}
+      : { statusUpdatedAt: isoDate(payload.statusUpdatedAt, "payload.statusUpdatedAt") }),
+  };
+}
+
 function groupPayload(value: unknown): GroupPushPayload {
   const payload = record(value, "payload");
   const status = payload.status;
@@ -354,6 +418,13 @@ function parseOperation(value: unknown): PushOperation {
     case "RECURRING_DELETE":
       {
         const payload = recurrencePayload(operation.payload);
+        assertEntityId(payload);
+        return { id, type, entityId, payload, createdAt };
+      }
+    case "PRESET_UPSERT":
+    case "PRESET_DELETE":
+      {
+        const payload = presetPayload(operation.payload);
         assertEntityId(payload);
         return { id, type, entityId, payload, createdAt };
       }

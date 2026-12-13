@@ -3,11 +3,12 @@ import type {
   GroupPushPayload,
   PaymentMethodPushPayload,
   PaymentPushPayload,
+  PresetPushPayload,
   RecurrencePushPayload,
   SettingsPushPayload,
 } from "./push";
 
-export const syncEntityKinds = ["groups", "categories", "paymentMethods", "recurringPayments", "payments", "settings"] as const;
+export const syncEntityKinds = ["groups", "categories", "paymentMethods", "paymentPresets", "recurringPayments", "payments", "settings"] as const;
 export type SyncEntityKind = (typeof syncEntityKinds)[number];
 
 const entityKindOrder = new Map<SyncEntityKind, number>(syncEntityKinds.map((kind, index) => [kind, index]));
@@ -27,6 +28,7 @@ export type PullChange =
   | { type: "GROUP_UPSERT" | "GROUP_DELETE"; entityId: string; payload: GroupPushPayload }
   | { type: "CATEGORY_UPSERT" | "CATEGORY_DELETE"; entityId: string; payload: CategoryPushPayload }
   | { type: "RECURRING_UPSERT" | "RECURRING_DELETE"; entityId: string; payload: RecurrencePushPayload }
+  | { type: "PRESET_UPSERT" | "PRESET_DELETE"; entityId: string; payload: PresetPushPayload }
   | { type: "PAYMENT_METHOD_UPSERT"; entityId: string; payload: PaymentMethodPushPayload }
   | { type: "PAYMENT_UPSERT" | "PAYMENT_DELETE"; entityId: string; payload: PaymentPushPayload }
   | { type: "SETTINGS_UPSERT"; entityId: "local"; payload: SettingsPushPayload };
