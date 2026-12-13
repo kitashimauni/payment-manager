@@ -241,6 +241,36 @@ cd ~/payment-manager
 
 `--dry-run` は現在のコミットと実行計画を表示し、Git pull・Docker操作・ファイル変更・バックアップを行わない。**初回セットアップ、DBの初期化、trusted-proxy単一ユーザーのbootstrapは自動化の対象外**であり、既存環境を更新するためのスクリプトである。
 
+### scheduler の権限エラーからの復旧（Issue #72）
+
+`deploy.sh` の `umask 077` は設定・バックアップ等の秘密ファイル保護のために維持する。スクリプト内の `git pull` で新規作成されるソースも `0600`、ディレクトリも `0700` になることがある。scheduler イメージではコピーしたソースと親ディレクトリの所有者・権限をビルド時に正規化し、非rootの `node` ユーザーで実行する。ホスト側の一括chmodやroot実行への変更は不要。
+
+`scheduler one-shot verification` で `EACCES` が出て停止した場合、DB migration は既に適用済みの可能性がある。また、永続設定の `APP_IMAGE_TAG` が旧値でも、起動中の app/scheduler は新しいタグを使用している可能性がある。まず実際の状態とバックアップを確認する。
+
+```bash
+cd ~/payment-manager
+docker compose --env-file .env.docker ps -a
+docker compose --env-file .env.docker logs --tail=100 scheduler
+grep '^APP_IMAGE_TAG=' .env.docker
+ls -lt backups/payment-manager-*.dump
+# 停止したデプロイの検証済みバックアップを選ぶ（実際のファイル名に置換）
+backup=backups/payment-manager-YYYYMMDDTHHMMSSZ.dump
+test -s "$backup" && docker compose --env-file .env.docker exec -T db pg_restore --list < "$backup" > /dev/null
+```
+
+バックアップの存在・検査結果と必要なDBスキーマの互換性を確認し、外部にも退避する。修正が `main` に反映され、作業ツリーがクリーンであることを確認してから再展開する。
+
+```bash
+git pull --ff-only
+./deploy.sh --no-pull --dry-run
+./deploy.sh --no-pull
+docker compose --env-file .env.docker ps -a
+docker compose --env-file .env.docker logs --tail=100 scheduler
+docker compose --env-file .env.docker run --rm scheduler node scripts/run-recurring-scheduler.mjs --once
+```
+
+単発実行で `recurring-scheduler-tick`（有効時）または `recurring-scheduler-disabled`（無効時）が出て正常終了し、常駐schedulerが再起動ループになっていないことを確認する。復旧時も既存のDB Volumeを削除したり、マイグレーションを無条件で巻き戻したりしない。再展開が失敗した場合はそのフェーズのログを確認し、バックアップとDBの状態から次の操作を判断する。
+
 ### 手動更新（問題切り分け用）
 
 1. `git pull --ff-only` で更新対象コードを取得し、`.env.docker` の `APP_IMAGE_TAG` をそのコミットの短縮SHAなどに変更する（旧タグを控える）。
