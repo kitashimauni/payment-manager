@@ -25,6 +25,7 @@ function preset(overrides: Partial<PaymentPreset> = {}): PaymentPreset {
       { id: "back", title: "帰り", amount: 250, paymentMethodId: "cash", groupId: null, categoryId: null, isSecret: true },
     ],
     isActive: true,
+    statusUpdatedAt: timestamp,
     createdAt: timestamp,
     updatedAt: timestamp,
     deletedAt: null,

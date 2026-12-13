@@ -6,7 +6,6 @@ import {
   listCategories,
   listPaymentMethods,
   listPaymentPresets,
-  now,
   savePaymentPreset,
   seedDefaultData,
   setPaymentPresetActive,
@@ -149,15 +148,20 @@ export default function PresetsPage() {
     if (items.some((item) => !methods.some((method) => method.id === item.paymentMethodId))) return setError("利用できない支払い方法が含まれています。選び直してください。");
     if (items.some((item) => item.groupId && !groups.some((group) => group.id === item.groupId))) return setError("利用できないグループが含まれています。選び直してください。");
     if (items.some((item) => item.categoryId && !categories.some((category) => category.id === item.categoryId))) return setError("利用できないカテゴリが含まれています。選び直してください。");
-    const timestamp = now();
+    const timestamp = new Date(Math.max(
+      Date.now(),
+      Date.parse(existing?.updatedAt ?? "") || 0,
+      Date.parse(existing?.statusUpdatedAt ?? "") || 0,
+    ) + 1).toISOString();
     const preset: PaymentPreset = {
       id: existing?.id ?? uuid(),
       name,
       items: items.map(({ index: _index, ...item }) => item),
       isActive: existing?.isActive ?? true,
+      statusUpdatedAt: existing?.statusUpdatedAt ?? timestamp,
       createdAt: existing?.createdAt ?? timestamp,
       updatedAt: timestamp,
-      deletedAt: null,
+      deletedAt: existing?.deletedAt ?? null,
     };
     setBusy(true);
     setError("");

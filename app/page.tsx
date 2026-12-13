@@ -29,6 +29,28 @@ import { presetExecutionError, resolvePresetItems } from "@/lib/payment-preset";
 import { isPaymentVisible } from "@/lib/payment-search";
 import { isCivilDate, todayInJapan } from "@/lib/recurring";
 
+const PRESET_RUN_TOKEN_PREFIX = "payment-manager:preset-run:";
+
+function presetRunToken(presetId: string) {
+  try {
+    const stored = window.sessionStorage.getItem(`${PRESET_RUN_TOKEN_PREFIX}${presetId}`);
+    if (stored) return stored;
+    const token = uuid();
+    window.sessionStorage.setItem(`${PRESET_RUN_TOKEN_PREFIX}${presetId}`, token);
+    return token;
+  } catch {
+    return uuid();
+  }
+}
+
+function clearPresetRunToken(presetId: string) {
+  try {
+    window.sessionStorage.removeItem(`${PRESET_RUN_TOKEN_PREFIX}${presetId}`);
+  } catch {
+    // The in-memory execution guard still prevents double submission.
+  }
+}
+
 export default function HomePage() {
   const [methods, setMethods] = useState<PaymentMethod[]>([]);
   const [displayMethods, setDisplayMethods] = useState<PaymentMethod[]>([]);
@@ -48,7 +70,7 @@ export default function HomePage() {
   const [runIncluded, setRunIncluded] = useState<Record<string, boolean>>({});
   const [runExecutionId, setRunExecutionId] = useState("");
   const [presetBusy, setPresetBusy] = useState(false);
-  const quickPresetTokens = useRef(new Map<string, { token: string; at: number }>());
+  const presetInFlight = useRef(false);
   const [toast, setToast] = useState<{ message: string; payment?: Payment } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -156,16 +178,17 @@ export default function HomePage() {
     setRunDate(todayInJapan());
     setRunAmounts(Object.fromEntries(preset.items.map((item) => [item.id, String(item.amount)])));
     setRunIncluded(Object.fromEntries(preset.items.map((item) => [item.id, true])));
-    setRunExecutionId(uuid());
+    setRunExecutionId(presetRunToken(preset.id));
     setError("");
   }
 
   async function performPresetRun(preset: PaymentPreset, items: typeof resolvedRunItems, executionId: string, date: string) {
-    if (presetBusy) return;
+    if (presetInFlight.current) return;
     if (!isCivilDate(date)) {
       setError("登録日を確認してください。");
       return;
     }
+    presetInFlight.current = true;
     setPresetBusy(true);
     setError("");
     try {
@@ -177,6 +200,7 @@ export default function HomePage() {
         paidAt: new Date(`${date}T00:00:00.000+09:00`).toISOString(),
         timestamp,
       });
+      clearPresetRunToken(preset.id);
       await refresh();
       const total = payments.reduce((sum, payment) => sum + payment.amount, 0);
       payments.forEach((payment) => void warmOfflineRoutes([`/payments/${payment.id}`]));
@@ -186,12 +210,13 @@ export default function HomePage() {
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "プリセットを登録できませんでした。");
     } finally {
+      presetInFlight.current = false;
       setPresetBusy(false);
     }
   }
 
   function quickRunPreset(preset: PaymentPreset) {
-    if (presetBusy) return;
+    if (presetInFlight.current) return;
     const items = resolvePresetItems(preset, { paymentMethods: displayMethods, groups, categories });
     const validation = presetExecutionError(items);
     if (validation || items.some((item) => item.included && item.warnings.length > 0)) {
@@ -199,11 +224,7 @@ export default function HomePage() {
       if (validation) setError(validation);
       return;
     }
-    const nowMs = Date.now();
-    const cached = quickPresetTokens.current.get(preset.id);
-    const token = cached && nowMs - cached.at < 2000 ? cached.token : uuid();
-    quickPresetTokens.current.set(preset.id, { token, at: nowMs });
-    void performPresetRun(preset, items, token, todayInJapan());
+    void performPresetRun(preset, items, presetRunToken(preset.id), todayInJapan());
   }
 
   async function undo() {

@@ -90,6 +90,11 @@ export type PaymentPreset = {
   /** Ordered lines; the array order is the execution order. */
   items: PaymentPresetItem[];
   isActive: boolean;
+  /**
+   * Last archive/restore/tombstone version. Content edits advance `updatedAt`
+   * without moving this value, so an offline edit cannot revive an archive.
+   */
+  statusUpdatedAt: string;
   createdAt: string;
   updatedAt: string;
   deletedAt: string | null;

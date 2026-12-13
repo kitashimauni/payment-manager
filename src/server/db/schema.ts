@@ -172,6 +172,7 @@ export const paymentPresets = pgTable(
     name: varchar("name", { length: 80 }).notNull(),
     items: jsonb("items").$type<PaymentPresetItemRecord[]>().notNull(),
     isActive: boolean("is_active").notNull().default(true),
+    statusUpdatedAt: timestamp("status_updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
     ...timestampColumns,
     syncVersion: syncVersionColumn(),
   },

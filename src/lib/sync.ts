@@ -153,15 +153,19 @@ function presetChange(type: "PRESET_UPSERT" | "PRESET_DELETE", entityId: string,
       isSecret: item.isSecret === undefined ? false : booleanValue(item.isSecret, `change.payload.items[${index}].isSecret`),
     };
   });
+  const timestampsValue = timestamps(payload, "change.payload");
   return {
     type,
     entityId,
     payload: {
-      ...timestamps(payload, "change.payload"),
+      ...timestampsValue,
       id: stringValue(payload.id, "change.payload.id"),
       name,
       items,
       isActive: payload.isActive,
+      statusUpdatedAt: payload.statusUpdatedAt === undefined
+        ? timestampsValue.updatedAt
+        : isoDate(payload.statusUpdatedAt, "change.payload.statusUpdatedAt"),
     },
   };
 }

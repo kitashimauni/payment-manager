@@ -171,13 +171,17 @@ function parsePaymentPreset(value: unknown, index: number): PaymentPreset {
       isSecret: optionalBoolean(item, "isSecret", `${itemLabel}.isSecret`),
     };
   });
+  const updatedAt = timestamp(value, "updatedAt", `${label}.updatedAt`);
   return {
     id: requiredString(value, "id", `${label}.id`, 200),
     name: requiredString(value, "name", `${label}.name`, 80),
     items: parsedItems,
     isActive: value.isActive,
+    statusUpdatedAt: value.statusUpdatedAt === undefined
+      ? updatedAt
+      : timestamp(value, "statusUpdatedAt", `${label}.statusUpdatedAt`),
     createdAt: timestamp(value, "createdAt", `${label}.createdAt`),
-    updatedAt: timestamp(value, "updatedAt", `${label}.updatedAt`),
+    updatedAt,
     deletedAt: nullableTimestamp(value, "deletedAt", `${label}.deletedAt`),
   };
 }

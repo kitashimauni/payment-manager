@@ -1,9 +1,10 @@
-const STATIC_CACHE = "payment-log-static-v3";
-const RUNTIME_CACHE = "payment-log-runtime-v3";
+const STATIC_CACHE = "payment-log-static-v4";
+const RUNTIME_CACHE = "payment-log-runtime-v4";
 const PRECACHE_URLS = [
   "/",
   "/payments",
   "/groups",
+  "/presets",
   "/recurring",
   "/settings",
   "/settings/categories",

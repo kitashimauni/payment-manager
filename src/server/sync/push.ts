@@ -78,6 +78,8 @@ export type PresetPushPayload = TimestampPayload & {
   name: string;
   items: PresetItemPushPayload[];
   isActive: boolean;
+  /** Optional for payloads created before preset status versioning. */
+  statusUpdatedAt?: string;
 };
 
 export type PaymentMethodPushPayload = TimestampPayload & {
@@ -294,6 +296,9 @@ function presetPayload(value: unknown): PresetPushPayload {
     name,
     items,
     isActive: payload.isActive,
+    ...(payload.statusUpdatedAt === undefined
+      ? {}
+      : { statusUpdatedAt: isoDate(payload.statusUpdatedAt, "payload.statusUpdatedAt") }),
   };
 }
 

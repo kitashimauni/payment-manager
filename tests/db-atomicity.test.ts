@@ -83,6 +83,21 @@ function category(id: string): Category {
   return { id, name: "交通費", isActive: true, createdAt: timestamp, updatedAt: timestamp, deletedAt: null };
 }
 
+async function deleteStoredPaymentMethod(id: string) {
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(databaseName);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  await new Promise<void>((resolve, reject) => {
+    const transaction = db.transaction("paymentMethods", "readwrite");
+    transaction.objectStore("paymentMethods").delete(id);
+    transaction.oncomplete = () => resolve();
+    transaction.onerror = () => reject(transaction.error);
+  });
+  db.close();
+}
+
 describe("IndexedDB entity/outbox atomicity", () => {
   afterAll(async () => {
     await new Promise<void>((resolve) => {
@@ -128,10 +143,11 @@ describe("IndexedDB entity/outbox atomicity", () => {
       id: "atomic-preset",
       name: "通勤",
       items: [
-        { id: "out", title: "行き", amount: 210, paymentMethodId: "default-method-0", groupId: null, categoryId: null, isSecret: false },
-        { id: "back", title: "帰り", amount: 250, paymentMethodId: "default-method-0", groupId: null, categoryId: null, isSecret: false },
+        { id: "out", title: "行き", amount: 210, paymentMethodId: "preset-method", groupId: null, categoryId: null, isSecret: false },
+        { id: "back", title: "帰り", amount: 250, paymentMethodId: "preset-method", groupId: null, categoryId: null, isSecret: false },
       ],
       isActive: true,
+      statusUpdatedAt: timestamp,
       createdAt: timestamp,
       updatedAt: timestamp,
       deletedAt: null,
@@ -149,6 +165,10 @@ describe("IndexedDB entity/outbox atomicity", () => {
       error: null,
     }));
     await savePaymentPreset(preset);
+    await savePaymentMethod({
+      id: "preset-method", name: "現金", sortOrder: 0, isActive: true,
+      createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    });
 
     const first = await executePaymentPreset({
       preset,
@@ -185,20 +205,25 @@ describe("IndexedDB entity/outbox atomicity", () => {
     });
     expect(intentionalRerun).toHaveLength(2);
     expect((await listPayments()).filter((payment) => payment.id.startsWith("preset:"))).toHaveLength(4);
+    await deleteStoredPaymentMethod("preset-method");
   });
 
   it("rolls back every preset line when an outbox write fails", async () => {
     const timestamp = "2026-09-09T12:00:00.000Z";
     const preset: PaymentPreset = {
-      id: "rollback-preset", name: "失敗", isActive: true,
-      items: [{ id: "line", title: "明細", amount: 500, paymentMethodId: "default-method-0", groupId: null, categoryId: null, isSecret: false }],
+      id: "rollback-preset", name: "失敗", isActive: true, statusUpdatedAt: timestamp,
+      items: [{ id: "line", title: "明細", amount: 500, paymentMethodId: "preset-method", groupId: null, categoryId: null, isSecret: false }],
       createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
     };
     const items: ResolvedPresetItem[] = [{
-      itemId: "line", title: "明細", amount: 500, paymentMethodId: "default-method-0",
+      itemId: "line", title: "明細", amount: 500, paymentMethodId: "preset-method",
       groupId: null, categoryId: null, isSecret: false, included: true, warnings: [], error: null,
     }];
     await savePaymentPreset(preset);
+    await savePaymentMethod({
+      id: "preset-method", name: "現金", sortOrder: 0, isActive: true,
+      createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    });
     const add = vi.spyOn(IDBObjectStore.prototype, "add").mockImplementation(function (this: IDBObjectStore, value) {
       if (value.type === "PAYMENT_UPSERT") throw new Error("simulated preset outbox failure");
       return IDBObjectStore.prototype.put.call(this, value);
@@ -212,6 +237,7 @@ describe("IndexedDB entity/outbox atomicity", () => {
     }
     expect(await getPayment("preset:rollback-run:line")).toBeUndefined();
     expect((await listOutbox()).some((entry) => entry.entityId === "preset:rollback-run:line")).toBe(false);
+    await deleteStoredPaymentMethod("preset-method");
   });
 
   it("defaults an old IndexedDB payment without a secret flag to false", async () => {
@@ -408,7 +434,7 @@ describe("IndexedDB entity/outbox atomicity", () => {
     const createdGroup = group("group-flow");
     const groupedPayment = { ...payment("group-flow-payment"), groupId: createdGroup.id };
     const preset: PaymentPreset = {
-      id: "group-flow-preset", name: "旅行セット", isActive: true,
+      id: "group-flow-preset", name: "旅行セット", isActive: true, statusUpdatedAt: createdGroup.updatedAt,
       items: [{ id: "line", title: "入場料", amount: 800, paymentMethodId: "default-method-0", groupId: createdGroup.id, categoryId: null, isSecret: false }],
       createdAt: createdGroup.createdAt, updatedAt: createdGroup.updatedAt, deletedAt: null,
     };

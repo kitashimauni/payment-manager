@@ -8,6 +8,8 @@ import {
 } from "@/server/sync/pull";
 import { parseSyncPullResponse, parseSyncPushResponse } from "@/lib/sync";
 
+const timestamp = "2026-09-07T00:00:00.000Z";
+
 const position = (kind: SyncPosition["kind"], id: string, syncVersion = BigInt(1)): SyncPosition => ({
   kind,
   id,
@@ -124,6 +126,32 @@ describe("sync pull cursor", () => {
     };
     expect(parseSyncPullResponse({ changes: [{ type: "PAYMENT_UPSERT", entityId: payment.id, payload: payment }], nextCursor: null, hasMore: false }).changes[0]).toMatchObject({ payload: { recurringPaymentId: "monthly-rent", recurringOccurrenceDate: "2026-01-31" } });
     expect(() => parseSyncPullResponse({ changes: [{ type: "PAYMENT_UPSERT", entityId: payment.id, payload: { ...payment, recurringOccurrenceDate: null } }], nextCursor: null, hasMore: false })).toThrow("recurring identity");
+  });
+
+  it("validates preset pull payloads and legacy status versions", () => {
+    const preset = {
+      id: "preset-1", name: "通勤", isActive: true,
+      statusUpdatedAt: timestamp, createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+      items: [{ id: "line", title: "行き", amount: 210, paymentMethodId: "cash", categoryId: null, groupId: null, isSecret: false }],
+    };
+    const parsed = parseSyncPullResponse({
+      changes: [{ type: "PRESET_UPSERT", entityId: preset.id, payload: preset }],
+      nextCursor: null,
+      hasMore: false,
+    }).changes[0];
+    expect(parsed).toMatchObject({ payload: { items: preset.items, statusUpdatedAt: timestamp } });
+
+    const { statusUpdatedAt: _statusUpdatedAt, ...legacy } = preset;
+    expect(parseSyncPullResponse({
+      changes: [{ type: "PRESET_UPSERT", entityId: preset.id, payload: legacy }],
+      nextCursor: null,
+      hasMore: false,
+    }).changes[0]).toMatchObject({ payload: { statusUpdatedAt: timestamp } });
+    expect(() => parseSyncPullResponse({
+      changes: [{ type: "PRESET_UPSERT", entityId: preset.id, payload: { ...preset, items: [] } }],
+      nextCursor: null,
+      hasMore: false,
+    })).toThrow("items");
   });
 
   it("validates authoritative changes in a push response", () => {

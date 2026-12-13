@@ -521,6 +521,7 @@ integrationDescribe("authenticated sync push", () => {
     const group = { id: "preset-group", name: "出勤", status: "active", statusUpdatedAt: timestamp, createdAt: timestamp, updatedAt: timestamp, deletedAt: null };
     const preset = {
       id: "preset-commute", name: "通勤", isActive: true,
+      statusUpdatedAt: timestamp,
       createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
       items: [
         { id: "out", title: "行き・電車", amount: 210, paymentMethodId: method.id, categoryId: category.id, groupId: group.id, isSecret: false },
@@ -556,6 +557,75 @@ integrationDescribe("authenticated sync push", () => {
     expect(await stale.json()).toMatchObject({
       changes: [{ type: "PRESET_UPSERT", entityId: preset.id, payload: { name: "通勤" } }],
     });
+
+    const archiveAt = "2026-09-06T00:01:00.000Z";
+    const staleEditAt = "2026-09-06T00:02:00.000Z";
+    expect((await post(request([
+      push("preset-archive-op", "PRESET_UPSERT", preset.id, {
+        ...preset, isActive: false, updatedAt: archiveAt, statusUpdatedAt: archiveAt,
+      }),
+    ]))).status).toBe(200);
+
+    // Content from a device that still saw the preset as active may win by
+    // updatedAt, but the newer archive status remains and is returned.
+    const staleEdit = await post(request([
+      push("preset-stale-edit-op", "PRESET_UPSERT", preset.id, {
+        ...preset, name: "新旧の通勤", isActive: true, updatedAt: staleEditAt, statusUpdatedAt: timestamp,
+      }),
+    ]));
+    expect(staleEdit.status).toBe(200);
+    expect(await staleEdit.json()).toMatchObject({
+      changes: [{
+        type: "PRESET_UPSERT", entityId: preset.id,
+        payload: { name: "新旧の通勤", isActive: false, statusUpdatedAt: archiveAt },
+      }],
+    });
+    const [afterStaleEdit] = await database.select().from(tables.paymentPresets)
+      .where(and(eq(tables.paymentPresets.userId, userId), eq(tables.paymentPresets.id, preset.id)));
+    expect(afterStaleEdit).toMatchObject({ name: "新旧の通勤", isActive: false, statusUpdatedAt: new Date(archiveAt) });
+
+    const restoredAt = "2026-09-06T00:03:00.000Z";
+    expect((await post(request([
+      push("preset-restore-op", "PRESET_UPSERT", preset.id, {
+        ...preset, name: "新旧の通勤", isActive: true, updatedAt: restoredAt, statusUpdatedAt: restoredAt,
+      }),
+    ]))).status).toBe(200);
+    const [restored] = await database.select().from(tables.paymentPresets)
+      .where(and(eq(tables.paymentPresets.userId, userId), eq(tables.paymentPresets.id, preset.id)));
+    expect(restored).toMatchObject({ isActive: true, statusUpdatedAt: new Date(restoredAt) });
+  });
+
+  it("clears deleted group references from synced presets", async () => {
+    const method = { id: "preset-delete-method", name: "カード", sortOrder: 0, isActive: true, createdAt: timestamp, updatedAt: timestamp, deletedAt: null };
+    const group = { id: "preset-delete-group", name: "削除対象", status: "active", statusUpdatedAt: timestamp, createdAt: timestamp, updatedAt: timestamp, deletedAt: null };
+    const preset = {
+      id: "preset-delete-group-ref", name: "紐付け解除", isActive: true,
+      statusUpdatedAt: timestamp, createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+      items: [{ id: "line", title: "明細", amount: 100, paymentMethodId: method.id, categoryId: null, groupId: group.id, isSecret: false }],
+    };
+    const push = (id: string, type: string, entityId: string, payload: unknown) => ({ id, type, entityId, createdAt: timestamp, payload });
+    expect((await post(request([
+      push("preset-delete-group-op", "GROUP_UPSERT", group.id, group),
+      push("preset-delete-method-op", "PAYMENT_METHOD_UPSERT", method.id, method),
+      push("preset-delete-preset-op", "PRESET_UPSERT", preset.id, preset),
+    ]))).status).toBe(200);
+
+    const deletedAt = "2026-09-06T00:04:00.000Z";
+    const deleted = await post(request([
+      push("preset-delete-group-delete", "GROUP_DELETE", group.id, {
+        ...group, status: "archived", updatedAt: deletedAt, statusUpdatedAt: deletedAt, deletedAt,
+      }),
+    ]));
+    expect(deleted.status).toBe(200);
+    expect(await deleted.json()).toMatchObject({
+      changes: [{
+        type: "PRESET_UPSERT", entityId: preset.id,
+        payload: { items: [expect.objectContaining({ groupId: null })] },
+      }],
+    });
+    const [stored] = await database.select().from(tables.paymentPresets)
+      .where(and(eq(tables.paymentPresets.userId, userId), eq(tables.paymentPresets.id, preset.id)));
+    expect(stored.items[0].groupId).toBeNull();
   });
 
   it("rejects preset items that reference another user's entities", async () => {
@@ -634,6 +704,7 @@ integrationDescribe("authenticated sync push", () => {
       name: "2クライアント通勤",
       items: [{ id: "line", title: "行き", amount: 210, paymentMethodId: method.id, categoryId: category.id, groupId: group.id, isSecret: false }],
       isActive: true,
+      statusUpdatedAt: "2026-09-08T01:00:00.000Z",
       createdAt: "2026-09-08T01:00:00.000Z",
       updatedAt: "2026-09-08T01:00:00.000Z",
       deletedAt: null,

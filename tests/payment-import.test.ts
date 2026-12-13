@@ -65,6 +65,7 @@ const paymentPreset: PaymentPreset = {
     { id: "commute-back", title: "帰り・バス", amount: 250, paymentMethodId: paymentMethod.id, categoryId: null, groupId: null, isSecret: true },
   ],
   isActive: true,
+  statusUpdatedAt: timestamp,
   createdAt: timestamp,
   updatedAt: timestamp,
   deletedAt: null,
@@ -482,6 +483,49 @@ describe("payment backup import", () => {
     expect(parsePaymentBackup({ ...data, schemaVersion: 4, paymentPresets: [brokenItem] }).ok).toBe(false);
     const duplicateItems = { ...preset, items: [preset.items[0], { ...preset.items[1], id: preset.items[0].id }] };
     expect(parsePaymentBackup({ ...data, schemaVersion: 4, paymentPresets: [duplicateItems] }).ok).toBe(false);
+  });
+
+  it("merges imported preset content without reviving an archive", async () => {
+    const presetMethod: PaymentMethod = { ...paymentMethod, id: "preset-merge-method" };
+    const presetCategory: Category = { ...category, id: "preset-merge-category" };
+    const presetGroup: Group = { ...group, id: "preset-merge-group" };
+    const base: PaymentPreset = {
+      ...paymentPreset,
+      id: "preset-merge",
+      items: [{ id: "line", title: "明細", amount: 100, paymentMethodId: presetMethod.id, categoryId: presetCategory.id, groupId: presetGroup.id, isSecret: false }],
+      statusUpdatedAt: "2026-09-09T12:10:00.000Z",
+      updatedAt: "2026-09-09T12:10:00.000Z",
+      isActive: false,
+    };
+    const data = (preset: PaymentPreset) => backup({
+      payments: [], groups: [presetGroup], categories: [presetCategory], paymentMethods: [presetMethod],
+      recurringPayments: [], paymentPresets: [preset], settings: null,
+    });
+
+    await importPaymentBackup(data(base));
+    expect(await getPaymentPreset(base.id)).toMatchObject({ isActive: false });
+
+    // Newer content from a device that still saw the preset active.
+    await importPaymentBackup(data({
+      ...base, name: "旧端末の編集", isActive: true,
+      updatedAt: "2026-09-09T12:20:00.000Z", statusUpdatedAt: "2026-09-09T12:00:00.000Z",
+    }));
+    expect(await getPaymentPreset(base.id)).toMatchObject({
+      name: "旧端末の編集", isActive: false, statusUpdatedAt: "2026-09-09T12:10:00.000Z",
+    });
+
+    // An explicit restore wins; a stale archived backup cannot undo it.
+    await importPaymentBackup(data({
+      ...base, name: "再表示", isActive: true,
+      updatedAt: "2026-09-09T12:30:00.000Z", statusUpdatedAt: "2026-09-09T12:30:00.000Z",
+    }));
+    await importPaymentBackup(data({
+      ...base, name: "古いアーカイブ", isActive: false,
+      updatedAt: "2026-09-09T12:40:00.000Z", statusUpdatedAt: "2026-09-09T12:00:00.000Z",
+    }));
+    expect(await getPaymentPreset(base.id)).toMatchObject({
+      name: "古いアーカイブ", isActive: true, statusUpdatedAt: "2026-09-09T12:30:00.000Z",
+    });
   });
 
   it("imports archived rules and deleted recurring-payment tombstones", async () => {

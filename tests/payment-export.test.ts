@@ -44,6 +44,7 @@ const recurringPayments: RecurringPayment[] = [{
 const paymentPresets: PaymentPreset[] = [{
   id: "preset-commute", name: "通勤", isActive: true,
   items: [{ id: "out", title: "行き", amount: 210, paymentMethodId: "archived-method", categoryId: "archived-category", groupId: "trip", isSecret: false }],
+  statusUpdatedAt: "2026-01-01T00:00:00.000Z",
   createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", deletedAt: null,
 }];
 

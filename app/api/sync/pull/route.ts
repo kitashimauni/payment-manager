@@ -122,6 +122,7 @@ function presetRecord(row: typeof paymentPresets.$inferSelect): PullRecord {
         name: row.name,
         items: row.items,
         isActive: row.isActive,
+        statusUpdatedAt: row.statusUpdatedAt.toISOString(),
         createdAt: row.createdAt.toISOString(),
         updatedAt: row.updatedAt.toISOString(),
         deletedAt: row.deletedAt?.toISOString() ?? null,

@@ -1,5 +1,13 @@
 import { expect, test } from "@playwright/test";
 
+function previousMonthDate() {
+  const date = new Date();
+  date.setDate(1);
+  date.setMonth(date.getMonth() - 1);
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-01`;
+}
+
 test("creates a four-line preset and records an edited run without changing its definition", async ({ page }) => {
   const name = "E2E出勤";
   await page.goto("/presets");
@@ -27,7 +35,7 @@ test("creates a four-line preset and records an edited run without changing its 
   await expect(quick).toContainText("4件");
   await quick.getByRole("button", { name: "確認" }).click();
   const run = page.getByRole("region", { name: `${name}を登録` });
-  await run.getByLabel("登録日").fill("2026-09-15");
+  await run.getByLabel("登録日").fill(previousMonthDate());
   await run.getByLabel("行き・電車の今回の金額").fill("150");
   await run.getByRole("checkbox", { name: "帰り・電車" }).uncheck();
   await run.getByRole("button", { name: "この内容で登録" }).click();
