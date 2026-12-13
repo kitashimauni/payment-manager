@@ -39,6 +39,14 @@ test("fixed-amount confirmation rules record or skip only after explicit action"
   await page.goto("/payments");
   await expect(page.locator(".payment-row").filter({ hasText: name })).toHaveCount(1);
 
+  const recordedRow = page.locator(".payment-row").filter({ hasText: name });
+  await recordedRow.getByRole("link").click();
+  await page.getByLabel("シークレット支払い", { exact: true }).check();
+  await page.getByRole("button", { name: "変更を保存" }).click();
+  await expect(page.getByRole("status")).toContainText("変更を保存しました");
+  await page.goto("/recurring");
+  await expect(page.getByRole("region", { name: "最近記録した予定回" })).toHaveCount(0);
+
   await page.goto("/recurring");
   const remaining = page.getByRole("region", { name: "確認待ちの予定" });
   await remaining.locator(".recurring-occurrence").first().getByRole("button", { name: "スキップ" }).click();
@@ -47,7 +55,8 @@ test("fixed-amount confirmation rules record or skip only after explicit action"
   const skipped = page.getByRole("region", { name: "スキップ済み" });
   await expect(skipped).toContainText(name);
   await page.goto("/payments");
-  await expect(page.locator(".payment-row").filter({ hasText: name })).toHaveCount(1);
+  // The recorded occurrence was made secret above, so history hides it by default.
+  await expect(page.locator(".payment-row").filter({ hasText: name })).toHaveCount(0);
 
   await page.goto("/recurring");
   await page.getByRole("region", { name: "スキップ済み" }).getByRole("button", { name: "スキップを取り消す" }).click();

@@ -19,6 +19,7 @@ import {
 } from "@/lib/db";
 import { formatYen } from "@/lib/format";
 import { isCivilDate, nextOccurrenceDate, occurrencesThrough, recurringPaymentId, todayInJapan } from "@/lib/recurring";
+import { isPaymentVisible } from "@/lib/payment-search";
 import type { Category, Group, Payment, PaymentMethod, RecurringOccurrenceSkip, RecurringPayment } from "@/lib/types";
 import { OfflineAwareLink } from "@/components/offline-aware-link";
 import { useSyncIdentity } from "@/components/sync-identity-provider";
@@ -93,6 +94,7 @@ export default function RecurringPage() {
   const [handledOccurrenceIds, setHandledOccurrenceIds] = useState<Set<string>>(() => new Set());
   const [draft, setDraft] = useState<RuleDraft>(newDraft);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingUpdatedAt, setEditingUpdatedAt] = useState<string | null>(null);
   const [actualAmounts, setActualAmounts] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -167,7 +169,7 @@ export default function RecurringPage() {
     .sort((left, right) => right.occurrenceDate.localeCompare(left.occurrenceDate));
   const skippedVisible = skippedOccurrences.slice(0, 30);
   const recentRecorded = payments
-    .filter((payment) => payment.recurringPaymentId && rules.some((rule) => rule.id === payment.recurringPaymentId))
+    .filter((payment) => payment.recurringPaymentId && rules.some((rule) => rule.id === payment.recurringPaymentId) && isPaymentVisible(payment))
     .sort((left, right) => right.paidAt.localeCompare(left.paidAt))
     .slice(0, 8);
 
@@ -177,12 +179,14 @@ export default function RecurringPage() {
 
   function resetEditor() {
     setEditingId(null);
+    setEditingUpdatedAt(null);
     setDraft({ ...newDraft(), paymentMethodId: methods.find((method) => method.isActive && !method.deletedAt)?.id ?? "" });
     setError("");
   }
 
   function startEditing(rule: RecurringPayment) {
     setEditingId(rule.id);
+    setEditingUpdatedAt(rule.updatedAt);
     setDraft(draftFromRule(rule));
     setMessage("");
     setError("");
@@ -234,7 +238,7 @@ export default function RecurringPage() {
     setError("");
     setMessage("");
     try {
-      await saveRecurringPayment(rule);
+      await saveRecurringPayment(rule, existing ? editingUpdatedAt ?? existing.updatedAt : undefined);
       await refresh();
       resetEditor();
       setMessage(existing ? "定期支払いルールを更新しました。" : "定期支払いルールを追加しました。");
@@ -251,7 +255,7 @@ export default function RecurringPage() {
     setError("");
     setMessage("");
     try {
-      await saveRecurringPayment({ ...rule, isActive: !rule.isActive, updatedAt: now() });
+      await saveRecurringPayment({ ...rule, isActive: !rule.isActive, updatedAt: now() }, rule.updatedAt);
       await refresh();
       if (editingId === rule.id) resetEditor();
       setMessage(rule.isActive ? "ルールを停止しました。過去の支払いは残ります。" : "ルールを再開しました。");

@@ -86,6 +86,17 @@ describe("recurring IndexedDB / outbox / server pull", () => {
     expect((await listOutbox()).some((entry) => entry.entityId === payment.id)).toBe(false);
   });
 
+  it("rejects a stale recurring-rule save from another tab", async () => {
+    const base = { ...rule, id: "stale-recurring-rule", name: "初期", updatedAt: "2026-12-01T00:00:00.000Z" };
+    await saveRecurringPayment(base);
+    const newer = { ...base, name: "別タブ", recordingMode: "confirm" as const, updatedAt: "2026-12-01T00:01:00.000Z" };
+    await saveRecurringPayment(newer, base.updatedAt);
+    await expect(saveRecurringPayment({
+      ...base, name: "古い編集", updatedAt: "2026-12-01T00:02:00.000Z",
+    }, base.updatedAt)).rejects.toThrow("別のタブ");
+    expect(await getRecurringPayment(base.id)).toMatchObject({ name: "別タブ", recordingMode: "confirm" });
+  });
+
   it("normalizes legacy or invalid variable rules to confirmation mode", async () => {
     await saveRecurringPayment({
       ...rule, id: "variable-normalize", amountType: "variable", amount: null, recordingMode: "automatic",

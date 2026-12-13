@@ -704,8 +704,30 @@ export function getRecurringPayment(id: string) {
   return get<RecurringPayment>("recurringPayments", id).then((rule) => rule ? normalizeRecurringPayment(rule) : undefined);
 }
 
-export function saveRecurringPayment(rule: RecurringPayment) {
-  return saveWithOutbox("recurringPayments", rule.deletedAt ? "RECURRING_DELETE" : "RECURRING_UPSERT", normalizeRecurringPayment(rule));
+export function saveRecurringPayment(rule: RecurringPayment, expectedUpdatedAt?: string) {
+  const normalized = normalizeRecurringPayment(rule);
+  return runWriteTransaction<RecurringPayment>(["recurringPayments", "outbox"], (transaction, complete, fail) => {
+    const store = transaction.objectStore("recurringPayments");
+    const request = store.get(normalized.id);
+    request.onsuccess = () => {
+      try {
+        const current = request.result as RecurringPayment | undefined;
+        if (current && expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt) {
+          throw new Error("別のタブでこのルールが変更されました。最新の内容を読み込んでから編集し直してください。");
+        }
+        store.put(normalized);
+        addOutboxOperation(transaction, normalized.deletedAt ? "RECURRING_DELETE" : "RECURRING_UPSERT", normalized.id, normalized);
+        complete(normalized);
+      } catch (cause) {
+        fail(cause);
+      }
+    };
+    request.onerror = () => fail(request.error ?? new Error("Recurring rule lookup failed"));
+  }).then((saved) => {
+    notifyOutboxChanged();
+    notifyLocalDataChanged({ kind: "recurringPayments", entityId: saved.id, source: "local" });
+    return saved;
+  });
 }
 
 /** Logical removal prevents future scheduling but preserves already posted Payments. */
