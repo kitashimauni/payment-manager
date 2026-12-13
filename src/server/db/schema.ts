@@ -6,6 +6,7 @@ import {
   foreignKey,
   index,
   integer,
+  jsonb,
   pgEnum,
   pgTable,
   primaryKey,
@@ -145,6 +146,47 @@ export const categories = pgTable(
     index("categories_user_updated_at_idx").on(table.userId, table.updatedAt, table.id),
     index("categories_user_sync_version_idx").on(table.userId, table.syncVersion),
     check("categories_name_not_blank", sql`length(btrim(${table.name})) > 0`),
+  ],
+);
+
+/** Embedded lines for a payment preset. References are validated by sync. */
+export type PaymentPresetItemRecord = {
+  id: string;
+  title: string;
+  amount: number;
+  paymentMethodId: string;
+  categoryId: string | null;
+  groupId: string | null;
+  isSecret: boolean;
+};
+
+/**
+ * A reusable bundle of payment lines. It is not a ledger entity; executing it
+ * creates independent Payments so history filtering and editing stay uniform.
+ */
+export const paymentPresets = pgTable(
+  "payment_presets",
+  {
+    id: text("id").notNull(),
+    userId: text("user_id").notNull(),
+    name: varchar("name", { length: 80 }).notNull(),
+    items: jsonb("items").$type<PaymentPresetItemRecord[]>().notNull(),
+    isActive: boolean("is_active").notNull().default(true),
+    ...timestampColumns,
+    syncVersion: syncVersionColumn(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.id] }),
+    foreignKey({
+      columns: [table.userId],
+      foreignColumns: [users.id],
+      name: "payment_presets_user_id_users_id_fk",
+    }).onDelete("cascade"),
+    index("payment_presets_user_updated_at_idx").on(table.userId, table.updatedAt, table.id),
+    index("payment_presets_user_sync_version_idx").on(table.userId, table.syncVersion),
+    index("payment_presets_user_active_idx").on(table.userId, table.isActive),
+    check("payment_presets_name_not_blank", sql`length(btrim(${table.name})) > 0`),
+    check("payment_presets_items_not_empty", sql`jsonb_typeof(${table.items}) = 'array' AND jsonb_array_length(${table.items}) > 0`),
   ],
 );
 
@@ -291,6 +333,8 @@ export type PaymentMethod = typeof paymentMethods.$inferSelect;
 export type NewPaymentMethod = typeof paymentMethods.$inferInsert;
 export type Category = typeof categories.$inferSelect;
 export type NewCategory = typeof categories.$inferInsert;
+export type PaymentPreset = typeof paymentPresets.$inferSelect;
+export type NewPaymentPreset = typeof paymentPresets.$inferInsert;
 export type RecurringPayment = typeof recurringPayments.$inferSelect;
 export type NewRecurringPayment = typeof recurringPayments.$inferInsert;
 export type Payment = typeof payments.$inferSelect;

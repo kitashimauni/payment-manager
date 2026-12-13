@@ -8,6 +8,7 @@ import {
   groups,
   payments,
   paymentMethods,
+  paymentPresets,
   recurringPayments,
   userSettings,
   users,
@@ -19,6 +20,7 @@ import {
   type GroupPushPayload,
   type PaymentMethodPushPayload,
   type PaymentPushPayload,
+  type PresetPushPayload,
   type PushOperation,
   type RecurrencePushPayload,
   type SettingsPushPayload,
@@ -94,6 +96,22 @@ function recurringChange(row: typeof recurringPayments.$inferSelect): PullChange
   };
 }
 
+function presetChange(row: typeof paymentPresets.$inferSelect): PullChange {
+  return {
+    type: row.deletedAt ? "PRESET_DELETE" : "PRESET_UPSERT",
+    entityId: row.id,
+    payload: {
+      id: row.id,
+      name: row.name,
+      items: row.items,
+      isActive: row.isActive,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+      deletedAt: row.deletedAt?.toISOString() ?? null,
+    },
+  };
+}
+
 function paymentMethodChange(row: typeof paymentMethods.$inferSelect): PullChange {
   return {
     type: "PAYMENT_METHOD_UPSERT",
@@ -152,6 +170,8 @@ function orderedOperations(operations: PushOperation[]) {
     "CATEGORY_UPSERT",
     "CATEGORY_DELETE",
     "PAYMENT_METHOD_UPSERT",
+    "PRESET_UPSERT",
+    "PRESET_DELETE",
     "RECURRING_UPSERT",
     "RECURRING_DELETE",
     "PAYMENT_UPSERT",
@@ -445,6 +465,48 @@ export async function POST(request: Request) {
         }
       };
 
+      const savePreset = async (payload: PresetPushPayload) => {
+        for (const item of payload.items) {
+          await assertPaymentMethodOwned(item.paymentMethodId);
+          if (item.groupId !== null) await assertGroupOwned(item.groupId);
+          if (item.categoryId !== null) await assertCategoryOwned(item.categoryId);
+        }
+        const saved = await transaction
+          .insert(paymentPresets)
+          .values({
+            id: payload.id,
+            userId,
+            name: payload.name,
+            items: payload.items,
+            isActive: payload.isActive,
+            createdAt: date(payload.createdAt),
+            updatedAt: date(payload.updatedAt),
+            deletedAt: payload.deletedAt === null ? null : date(payload.deletedAt),
+          })
+          .onConflictDoUpdate({
+            target: [paymentPresets.userId, paymentPresets.id],
+            where: sql`${paymentPresets.updatedAt} <= excluded.updated_at`,
+            set: {
+              name: payload.name,
+              items: payload.items,
+              isActive: payload.isActive,
+              updatedAt: date(payload.updatedAt),
+              deletedAt: payload.deletedAt === null ? null : date(payload.deletedAt),
+              syncVersion: nextSyncVersion(),
+            },
+          })
+          .returning({ id: paymentPresets.id });
+        if (saved.length === 0) {
+          const [current] = await transaction
+            .select()
+            .from(paymentPresets)
+            .where(and(eq(paymentPresets.userId, userId), eq(paymentPresets.id, payload.id)))
+            .limit(1);
+          if (!current) throw new Error("payment preset conflict row disappeared");
+          staleChanges.push(presetChange(current));
+        }
+      };
+
       const saveRecurring = async (payload: RecurrencePushPayload) => {
         await assertPaymentMethodOwned(payload.paymentMethodId);
         const [existing] = await transaction.select().from(recurringPayments)
@@ -686,6 +748,10 @@ export async function POST(request: Request) {
             break;
           case "PAYMENT_METHOD_UPSERT":
             await savePaymentMethod(operation.payload);
+            break;
+          case "PRESET_UPSERT":
+          case "PRESET_DELETE":
+            await savePreset(operation.payload);
             break;
           case "RECURRING_UPSERT":
           case "RECURRING_DELETE":

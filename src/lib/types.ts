@@ -72,6 +72,29 @@ export type RecurringPayment = {
   deletedAt: string | null;
 };
 
+/** A saved set of payment lines that can be recorded together. */
+export type PaymentPresetItem = {
+  id: string;
+  /** Required so every generated Payment has a meaningful history label. */
+  title: string;
+  amount: number;
+  paymentMethodId: string;
+  categoryId: string | null;
+  groupId: string | null;
+  isSecret: boolean;
+};
+
+export type PaymentPreset = {
+  id: string;
+  name: string;
+  /** Ordered lines; the array order is the execution order. */
+  items: PaymentPresetItem[];
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+  deletedAt: string | null;
+};
+
 export type UserSettings = {
   id: "local";
   currentGroupId: string | null;
@@ -88,6 +111,8 @@ export type OutboxOperationType =
   | "CATEGORY_DELETE"
   | "RECURRING_UPSERT"
   | "RECURRING_DELETE"
+  | "PRESET_UPSERT"
+  | "PRESET_DELETE"
   | "PAYMENT_METHOD_UPSERT"
   | "SETTINGS_UPSERT";
 
@@ -106,6 +131,7 @@ export type SyncChange =
   | { type: "GROUP_UPSERT" | "GROUP_DELETE"; entityId: string; payload: Group }
   | { type: "CATEGORY_UPSERT" | "CATEGORY_DELETE"; entityId: string; payload: Category }
   | { type: "RECURRING_UPSERT" | "RECURRING_DELETE"; entityId: string; payload: RecurringPayment }
+  | { type: "PRESET_UPSERT" | "PRESET_DELETE"; entityId: string; payload: PaymentPreset }
   | { type: "PAYMENT_METHOD_UPSERT"; entityId: string; payload: PaymentMethod }
   | { type: "PAYMENT_UPSERT" | "PAYMENT_DELETE"; entityId: string; payload: SyncPaymentPayload }
   | { type: "SETTINGS_UPSERT"; entityId: "local"; payload: UserSettings };

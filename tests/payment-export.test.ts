@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildPaymentExportData, serializePaymentExportCsv, serializePaymentExportJson } from "../src/lib/payment-export";
-import type { Category, Group, Payment, PaymentMethod, RecurringPayment, UserSettings } from "../src/lib/types";
+import type { Category, Group, Payment, PaymentMethod, PaymentPreset, RecurringPayment, UserSettings } from "../src/lib/types";
 
 function payment(id: string, overrides: Partial<Payment> = {}): Payment {
   const timestamp = "2026-09-09T12:00:00.000Z";
@@ -41,21 +41,28 @@ const recurringPayments: RecurringPayment[] = [{
   createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", deletedAt: null,
 }];
 
+const paymentPresets: PaymentPreset[] = [{
+  id: "preset-commute", name: "通勤", isActive: true,
+  items: [{ id: "out", title: "行き", amount: 210, paymentMethodId: "archived-method", categoryId: "archived-category", groupId: "trip", isSecret: false }],
+  createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", deletedAt: null,
+}];
+
 const settings: UserSettings = { id: "local", currentGroupId: "trip", createdAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z" };
 
 describe("payment export", () => {
   it("builds an import-ready snapshot with readable relation names", () => {
     const activePayment = payment("active");
     const deletedPayment = payment("deleted", { deletedAt: "2026-09-09T13:00:00.000Z" });
-    const data = buildPaymentExportData([activePayment, deletedPayment], groups, paymentMethods, settings, "2026-09-09T15:00:00.000Z", categories, recurringPayments);
+    const data = buildPaymentExportData([activePayment, deletedPayment], groups, paymentMethods, settings, "2026-09-09T15:00:00.000Z", categories, recurringPayments, paymentPresets);
 
     expect(data).toEqual({
-      schemaVersion: 3,
+      schemaVersion: 4,
       exportedAt: "2026-09-09T15:00:00.000Z",
       payments: [{ ...activePayment, groupName: "京都旅行", paymentMethodName: "旧カード", categoryName: "食費" }],
       groups,
       categories,
       recurringPayments,
+      paymentPresets,
       paymentMethods,
       settings,
     });
@@ -89,7 +96,7 @@ describe("payment export", () => {
   it("backs up archived categories even when there are no payments", () => {
     const data = buildPaymentExportData([], [], [], null, "2026-09-09T15:00:00.000Z", categories);
     expect(JSON.parse(serializePaymentExportJson(data))).toMatchObject({
-      schemaVersion: 3,
+      schemaVersion: 4,
       payments: [],
       categories: [{ id: "archived-category", isActive: false }],
       recurringPayments: [],
@@ -147,7 +154,7 @@ describe("payment export", () => {
     const ordinaryDeleted = payment("ordinary-deleted", { deletedAt: "2026-02-01T00:00:00.000Z" });
     const data = buildPaymentExportData([recorded, ordinaryDeleted], groups, paymentMethods, settings, "2026-09-09T15:00:00.000Z", categories, recurringPayments);
 
-    expect(data.schemaVersion).toBe(3);
+    expect(data.schemaVersion).toBe(4);
     expect(data.recurringPayments).toEqual(recurringPayments);
     expect(data.payments).toEqual([expect.objectContaining({
       id: recorded.id,

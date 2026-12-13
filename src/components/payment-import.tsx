@@ -76,6 +76,7 @@ export function PaymentImport() {
           <div><dt>グループ</dt><dd>{preview.data.groups.length}件</dd></div>
           <div><dt>カテゴリ</dt><dd>{preview.data.categories.length}件</dd></div>
           <div><dt>定期支払いルール</dt><dd>{preview.data.recurringPayments.length}件</dd></div>
+          <div><dt>支払いプリセット</dt><dd>{preview.data.paymentPresets.length}件</dd></div>
           <div><dt>支払い方法</dt><dd>{preview.data.paymentMethods.length}件</dd></div>
           <div><dt>設定</dt><dd>{preview.data.settings ? "あり" : "なし"}</dd></div>
         </dl>

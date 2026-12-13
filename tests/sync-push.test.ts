@@ -138,6 +138,31 @@ describe("authenticated push payload validation", () => {
     ] })).toThrow("payload.statusUpdatedAt");
   });
 
+  it("validates payment presets and their ordered items", () => {
+    const preset = {
+      id: "preset-1", name: "通勤", isActive: true,
+      createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+      items: [
+        { id: "out", title: "行き", amount: 210, paymentMethodId: "method-1", categoryId: null, groupId: null, isSecret: false },
+        { id: "back", title: "帰り", amount: 250, paymentMethodId: "method-1", categoryId: null, groupId: null, isSecret: true },
+      ],
+    };
+    const parsed = parsePushRequest({ operations: [
+      operation({ id: "preset-operation", type: "PRESET_UPSERT", entityId: "preset-1", payload: preset }),
+    ] }).operations[0];
+    expect(parsed).toMatchObject({ type: "PRESET_UPSERT", payload: { name: "通勤", items: preset.items } });
+
+    expect(() => parsePushRequest({ operations: [
+      operation({ id: "bad-preset", type: "PRESET_UPSERT", entityId: "preset-1", payload: { ...preset, items: [] } }),
+    ] })).toThrow("payload.items");
+    expect(() => parsePushRequest({ operations: [
+      operation({ id: "bad-preset", type: "PRESET_UPSERT", entityId: "preset-1", payload: { ...preset, items: [preset.items[0], preset.items[0]] } }),
+    ] })).toThrow("duplicate IDs");
+    expect(() => parsePushRequest({ operations: [
+      operation({ id: "bad-preset", type: "PRESET_UPSERT", entityId: "preset-1", payload: { ...preset, items: [{ ...preset.items[0], amount: 0 }] } }),
+    ] })).toThrow("payload.items[0].amount");
+  });
+
   it("validates recurring rules, calendar dates, and the linked occurrence pair", () => {
     const rule = {
       id: "rule-1", name: "毎月の会費", amount: 1200, amountType: "fixed",
