@@ -678,14 +678,14 @@ export async function POST(request: Request) {
           .from(recurringPayments)
           .where(and(eq(recurringPayments.userId, userId), eq(recurringPayments.id, payload.recurringPaymentId)))
           .limit(1);
-        if (!rule || rule.deletedAt) throw new PushRejectedError("recurring rule is not available");
+        if (!rule) throw new PushRejectedError("recurring rule is not available");
         let scheduled = false;
         try {
           scheduled = occurrencesThrough(rule, payload.occurrenceDate, payload.occurrenceDate).includes(payload.occurrenceDate);
         } catch {
           scheduled = false;
         }
-        if (!scheduled) throw new PushRejectedError("recurring occurrence is not on the rule schedule");
+        if (payload.isSkipped && !scheduled) throw new PushRejectedError("recurring occurrence is not on the rule schedule");
         const [payment] = await transaction
           .select({ id: payments.id })
           .from(payments)
