@@ -2,7 +2,7 @@ import { and, eq } from "drizzle-orm";
 import { IDBFactory } from "fake-indexeddb";
 import postgres from "postgres";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Category, Group, Payment, PaymentMethod, PaymentPreset, UserSettings } from "../src/lib/types";
+import type { Category, Group, Payment, PaymentMethod, PaymentPreset, RecurringPayment, UserSettings } from "../src/lib/types";
 
 const testDatabaseUrl = process.env.SYNC_TEST_DATABASE_URL;
 const { authMock } = vi.hoisted(() => ({ authMock: vi.fn() }));
@@ -769,6 +769,24 @@ integrationDescribe("authenticated sync push", () => {
       updatedAt: "2026-09-08T01:00:00.000Z",
       deletedAt: null,
     };
+    const recurring: RecurringPayment = {
+      id: "two-client-recurring",
+      name: "2クライアント定期",
+      amount: 500,
+      amountType: "fixed",
+      recordingMode: "confirm",
+      paymentMethodId: method.id,
+      groupId: null,
+      categoryId: null,
+      startDate: "2026-09-08",
+      endDate: null,
+      frequency: "weekly",
+      isActive: true,
+      createdAt: "2026-09-08T01:00:00.000Z",
+      updatedAt: "2026-09-08T01:00:00.000Z",
+      deletedAt: null,
+    };
+    const recurringSkipId = "recurring-skip:two-client-recurring:2026-09-08";
 
     await deviceA.confirmSyncMigration(userId);
     await deviceB.confirmSyncMigration(userId);
@@ -778,6 +796,8 @@ integrationDescribe("authenticated sync push", () => {
     await deviceA.saveSettings(settings);
     await deviceA.savePayment(initialPayment);
     await deviceA.savePaymentPreset(preset);
+    await deviceA.saveRecurringPayment(recurring);
+    await deviceA.setRecurringOccurrenceSkipped(recurring.id, "2026-09-08", true);
 
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = new URL(
@@ -798,6 +818,8 @@ integrationDescribe("authenticated sync push", () => {
       expect((await deviceB.getPayment(initialPayment.id))?.isSecret).toBe(true);
       expect(await deviceB.getGroup(group.id)).toEqual(await deviceA.getGroup(group.id));
       expect(await deviceB.getPaymentPreset(preset.id)).toEqual(preset);
+      expect(await deviceB.getRecurringPayment(recurring.id)).toEqual(recurring);
+      expect(await deviceB.getRecurringOccurrenceSkip(recurringSkipId)).toMatchObject({ isSkipped: true });
       expect(await deviceB.getCategory(category.id)).toEqual(category);
       expect(await deviceB.getPaymentMethod(method.id)).toEqual(await deviceA.getPaymentMethod(method.id));
       expect(await deviceB.getSettings()).toEqual(await deviceA.getSettings());
