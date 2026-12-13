@@ -14,7 +14,7 @@
 | 定期支払い（Issue #44, #66） | 実装済み | 毎週/毎月/毎年のルール。金額種別（固定額/変動額）と記録方式（自動記録/確認して記録）を独立設定。固定額自動は独立schedulerがJSTの予定日にサーバーPaymentへ自動記録（停止中直近366日補完）、確認方式は予定回ごとに記録/スキップ。変動額の自動記録は禁止。ユーザー/ルール/予定回の一意制約と論理削除の履歴保持 |
 | 支払いプリセット（Issue #65） | 実装済み | 1件以上の明細（名称・金額・支払い方法・任意のGroup/Category・シークレット）を順序付きで保存。記録画面からワンタップ実行、確認画面で日付・明細の一時除外・金額変更。実行時は各明細を独立Paymentとして単一トランザクションで登録 |
 | Payment Method | 実装済み | 追加、名称変更、並び替え、アーカイブ、再表示 |
-| データExport/Import | 実装済み | 設定画面からUTF-8 CSV / schemaVersion付きJSONをダウンロードし、JSONは内容確認後に取り込める。JSON v4でCategory・定期ルール/予定回・支払いプリセットを保持、v1/v2/v3も読み込める。JSONはシークレットと削除済み定期Paymentの処理済み証跡を含み、CSVは初期状態でシークレット除外（独立チェックで含められる）。Group・Payment Method・Settingsも含める |
+| データExport/Import | 実装済み | 設定画面からUTF-8 CSV / schemaVersion付きJSONをダウンロードし、JSONは内容確認後に取り込める。JSON v4でCategory・定期ルール/予定回・予定回スキップ状態・支払いプリセットを保持、v1/v2/v3も読み込める。JSONはシークレットと削除済み定期Paymentの処理済み証跡を含み、CSVは初期状態でシークレット除外（独立チェックで含められる）。Group・Payment Method・Settingsも含める |
 | Local First | 実装済み | IndexedDB v5の `payments` / `groups` / `categories` / `recurringPayments` / `recurringOccurrenceSkips` / `paymentPresets` / `paymentMethods` / `settings` / `outbox` / `syncState` |
 | オフライン利用 | 実装済み | Service Worker、通信状態表示、ローカル登録 |
 | Sync API | Push/Pull実装済み | 端末・アカウント確認済みの`POST /api/sync/push`でOutboxをPostgreSQLへupsertし、`GET /api/sync/pull?cursor=...`でユーザー所有の変更をサーバー採番の`sync_version`順で返す。Pull結果はOutboxを生成せずIndexedDBへ適用し、未認証・確認前・未設定時はOutboxを保持する |

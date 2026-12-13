@@ -64,7 +64,7 @@ export function recurringPaymentId(ruleId: string, occurrenceDate: string) {
 
 /** Deterministic skip-state identity for one occurrence. */
 export function recurringOccurrenceSkipId(ruleId: string, occurrenceDate: string) {
-  if (!ruleId || ruleId.length > 140 || !isCivilDate(occurrenceDate)) throw new Error("Invalid recurring skip identity");
+  if (!ruleId || ruleId.length > 150 || !isCivilDate(occurrenceDate)) throw new Error("Invalid recurring skip identity");
   return `recurring-skip:${ruleId}:${occurrenceDate}`;
 }
 

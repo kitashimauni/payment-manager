@@ -163,7 +163,7 @@ export default function RecurringPage() {
   const pendingConfirm = due.filter((item) => item.rule.recordingMode === "confirm");
   const pendingAutomatic = due.filter((item) => item.rule.recordingMode === "automatic");
   const skippedOccurrences = skips
-    .filter((skip) => skip.isSkipped && rules.some((rule) => rule.id === skip.recurringPaymentId))
+    .filter((skip) => skip.isSkipped && rules.some((rule) => rule.id === skip.recurringPaymentId && !rule.deletedAt))
     .sort((left, right) => right.occurrenceDate.localeCompare(left.occurrenceDate))
     .slice(0, 30);
   const recentRecorded = payments
