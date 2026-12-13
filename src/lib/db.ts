@@ -684,8 +684,43 @@ export function getPaymentPreset(id: string) {
   return get<PaymentPreset>("paymentPresets", id);
 }
 
+/**
+ * Save preset content without letting a stale editor resurrect an archive or
+ * tombstone. The latest row is re-read in the same transaction and only the
+ * name/items are applied; archive state always follows the latest row.
+ */
 export function savePaymentPreset(preset: PaymentPreset) {
-  return saveWithOutbox("paymentPresets", preset.deletedAt ? "PRESET_DELETE" : "PRESET_UPSERT", preset);
+  return runWriteTransaction<PaymentPreset>(["paymentPresets", "outbox"], (transaction, complete, fail) => {
+    const store = transaction.objectStore("paymentPresets");
+    const request = store.get(preset.id);
+    request.onsuccess = () => {
+      try {
+        const current = request.result as PaymentPreset | undefined;
+        if (current?.deletedAt) throw new Error("削除済みのプリセットは編集できません。");
+        const saved: PaymentPreset = current
+          ? {
+            ...current,
+            name: preset.name,
+            items: preset.items,
+            updatedAt: nextTimestamp([current, preset]),
+          }
+          : {
+            ...preset,
+            statusUpdatedAt: preset.statusUpdatedAt ?? preset.updatedAt,
+          };
+        store.put(saved);
+        addOutboxOperation(transaction, saved.deletedAt ? "PRESET_DELETE" : "PRESET_UPSERT", saved.id, saved);
+        complete(saved);
+      } catch (cause) {
+        fail(cause);
+      }
+    };
+    request.onerror = () => fail(request.error ?? new Error("Payment preset lookup failed"));
+  }).then((saved) => {
+    notifyOutboxChanged();
+    notifyLocalDataChanged({ kind: "paymentPresets", entityId: saved.id, source: "local" });
+    return saved;
+  });
 }
 
 export function setPaymentPresetActive(id: string, isActive: boolean) {

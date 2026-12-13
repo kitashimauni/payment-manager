@@ -88,6 +88,23 @@ test("creates a four-line preset and records an edited run without changing its 
   await expect(page.locator(".preset-quick-row").filter({ hasText: name })).toHaveCount(0);
 });
 
+test("brings the preset confirmation into view on a narrow screen", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const name = "E2Eモバイル確認";
+  await page.goto("/presets");
+  await page.getByLabel("プリセット名").fill(name);
+  await page.getByLabel("明細1の名称").fill("往復");
+  await page.getByLabel("明細1の金額").fill("500");
+  await page.getByRole("button", { name: "プリセットを追加", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("プリセットを追加しました");
+
+  await page.goto("/");
+  await page.locator(".preset-quick-row").filter({ hasText: name }).getByRole("button", { name: "確認", exact: true }).click();
+  const run = page.getByRole("region", { name: `${name}を登録` });
+  await expect(run).toBeInViewport();
+  await expect(run.getByLabel("登録日")).toBeVisible();
+});
+
 test("records a preset with one tap and allows the same preset to run again later", async ({ page }) => {
   const name = "E2Eワンタップ";
   await page.goto("/presets");

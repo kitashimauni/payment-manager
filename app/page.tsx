@@ -69,8 +69,10 @@ export default function HomePage() {
   const [runAmounts, setRunAmounts] = useState<Record<string, string>>({});
   const [runIncluded, setRunIncluded] = useState<Record<string, boolean>>({});
   const [runExecutionId, setRunExecutionId] = useState("");
+  const [runPanelSeq, setRunPanelSeq] = useState(0);
   const [presetBusy, setPresetBusy] = useState(false);
   const presetInFlight = useRef(false);
+  const runPanelRef = useRef<HTMLElement | null>(null);
   const [toast, setToast] = useState<{ message: string; payment?: Payment } | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -137,6 +139,16 @@ export default function HomePage() {
     }
   }, [toast]);
 
+  useEffect(() => {
+    if (runPanelSeq === 0) return;
+    const frame = window.requestAnimationFrame(() => {
+      const panel = runPanelRef.current;
+      panel?.scrollIntoView({ behavior: "smooth", block: "center" });
+      panel?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [runPanelSeq]);
+
   async function changeCurrentGroup(value: string) {
     if (!settings) return;
     const nextSettings = { ...settings, currentGroupId: value || null, updatedAt: now() };
@@ -179,6 +191,7 @@ export default function HomePage() {
     setRunAmounts(Object.fromEntries(preset.items.map((item) => [item.id, String(item.amount)])));
     setRunIncluded(Object.fromEntries(preset.items.map((item) => [item.id, true])));
     setRunExecutionId(presetRunToken(preset.id));
+    setRunPanelSeq((current) => current + 1);
     setError("");
   }
 
@@ -331,7 +344,7 @@ export default function HomePage() {
         </form>
 
         <aside className="side-stack">
-          {runPreset ? <section className="panel preset-run-panel" aria-labelledby="preset-run-heading">
+          {runPreset ? <section className="panel preset-run-panel" ref={runPanelRef} tabIndex={-1} aria-labelledby="preset-run-heading">
             <div className="panel-heading"><h2 id="preset-run-heading">{runPreset.name}を登録</h2><button className="small-button" type="button" disabled={presetBusy} onClick={() => setRunPreset(null)}>閉じる</button></div>
             <label className="field" htmlFor="preset-run-date"><span className="field-label">登録日</span><input id="preset-run-date" className="text-input" type="date" value={runDate} disabled={presetBusy} onChange={(event) => setRunDate(event.target.value)} /></label>
             <ul className="preset-run-items">

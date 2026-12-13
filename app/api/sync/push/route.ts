@@ -571,7 +571,14 @@ export async function POST(request: Request) {
           incomingDeletedAt?.getTime() !== effective.deletedAt?.getTime() ||
           nameTimestamp.getTime() !== effective.updatedAt.getTime() ||
           statusTimestamp.getTime() !== effective.statusUpdatedAt.getTime();
-        if (lostValues) staleChanges.push(presetChange(effective));
+        if (lostValues) {
+          if (!changed) {
+            await transaction.update(paymentPresets)
+              .set({ syncVersion: nextSyncVersion() })
+              .where(and(eq(paymentPresets.userId, userId), eq(paymentPresets.id, payload.id)));
+          }
+          staleChanges.push(presetChange(effective));
+        }
       };
 
       const saveRecurring = async (payload: RecurrencePushPayload) => {

@@ -557,6 +557,9 @@ integrationDescribe("authenticated sync push", () => {
     expect(await stale.json()).toMatchObject({
       changes: [{ type: "PRESET_UPSERT", entityId: preset.id, payload: { name: "通勤" } }],
     });
+    const [afterStaleWhole] = await database.select().from(tables.paymentPresets)
+      .where(and(eq(tables.paymentPresets.userId, userId), eq(tables.paymentPresets.id, preset.id)));
+    expect(afterStaleWhole.syncVersion > stored.syncVersion).toBe(true);
 
     const archiveAt = "2026-09-06T00:01:00.000Z";
     const staleEditAt = "2026-09-06T00:02:00.000Z";

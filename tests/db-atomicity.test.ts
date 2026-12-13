@@ -26,6 +26,7 @@ import {
   saveGroup,
   savePaymentPreset,
   executePaymentPreset,
+  setPaymentPresetActive,
   saveCategory,
   savePayment,
   savePaymentMethod,
@@ -238,6 +239,31 @@ describe("IndexedDB entity/outbox atomicity", () => {
     expect(await getPayment("preset:rollback-run:line")).toBeUndefined();
     expect((await listOutbox()).some((entry) => entry.entityId === "preset:rollback-run:line")).toBe(false);
     await deleteStoredPaymentMethod("preset-method");
+  });
+
+  it("keeps a concurrent tab's archive when saving stale preset content", async () => {
+    const timestamp = "2026-09-09T12:00:00.000Z";
+    const preset: PaymentPreset = {
+      id: "stale-preset", name: "初期", isActive: true, statusUpdatedAt: timestamp,
+      items: [{ id: "line", title: "明細", amount: 100, paymentMethodId: "preset-method", groupId: null, categoryId: null, isSecret: false }],
+      createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    };
+    await savePaymentPreset(preset);
+    await setPaymentPresetActive(preset.id, false);
+    const archived = await getPaymentPreset(preset.id);
+    if (!archived) throw new Error("archived preset was not stored");
+
+    await savePaymentPreset({
+      ...preset,
+      name: "別タブの名前",
+      updatedAt: "2026-09-09T13:00:00.000Z",
+    });
+    expect(await getPaymentPreset(preset.id)).toMatchObject({
+      name: "別タブの名前",
+      isActive: false,
+      statusUpdatedAt: archived.statusUpdatedAt,
+      deletedAt: null,
+    });
   });
 
   it("defaults an old IndexedDB payment without a secret flag to false", async () => {
