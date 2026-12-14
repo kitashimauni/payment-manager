@@ -20,7 +20,7 @@ import {
 import { formatYen } from "@/lib/format";
 import { isCivilDate, nextOccurrenceDate, occurrencesThrough, recurringPaymentId, todayInJapan } from "@/lib/recurring";
 import { isPaymentVisible } from "@/lib/payment-search";
-import type { Category, Group, Payment, PaymentMethod, RecurringOccurrenceSkip, RecurringPayment } from "@/lib/types";
+import type { Category, Group, Payment, PaymentMethod, RecurringOccurrenceSkip, RecurringPayment, RecurringSchedule } from "@/lib/types";
 import { OfflineAwareLink } from "@/components/offline-aware-link";
 import { useSyncIdentity } from "@/components/sync-identity-provider";
 
@@ -33,6 +33,9 @@ type RuleDraft = {
   groupId: string;
   categoryId: string;
   frequency: RecurringPayment["frequency"];
+  interval: string;
+  weekdays: number[];
+  monthDay: string;
   startDate: string;
   endDate: string;
 };
@@ -40,10 +43,40 @@ type RuleDraft = {
 type DueOccurrence = { rule: RecurringPayment; date: string; paymentId: string };
 
 const frequencyNames: Record<RecurringPayment["frequency"], string> = {
-  weekly: "毎週",
-  monthly: "毎月",
-  yearly: "毎年",
+  daily: "日",
+  weekly: "週",
+  monthly: "か月",
+  yearly: "年",
 };
+const weekOrder = [1, 2, 3, 4, 5, 6, 0];
+const dayNames = ["日", "月", "火", "水", "木", "金", "土"];
+
+function draftSchedule(draft: RuleDraft): RecurringSchedule | null {
+  const interval = Number(draft.interval);
+  if (!Number.isInteger(interval) || interval < 1 || interval > 9999) return null;
+  if (draft.frequency === "weekly" && draft.weekdays.length) {
+    return { interval, weekdays: weekOrder.filter((day) => draft.weekdays.includes(day)) };
+  }
+  if (draft.frequency === "monthly" && draft.monthDay) {
+    return { interval, monthDay: draft.monthDay === "last" ? "last" : Number(draft.monthDay) };
+  }
+  return { interval };
+}
+
+function scheduleLabel({ frequency, startDate, schedule }: Pick<RecurringPayment, "frequency" | "startDate" | "schedule">) {
+  const interval = schedule?.interval ?? 1;
+  const unit = frequencyNames[frequency];
+  const cycle = interval === 1 ? `毎${frequency === "monthly" ? "月" : unit}` : `${interval}${unit}ごと`;
+  if (frequency === "weekly") {
+    const days = schedule?.weekdays ?? [new Date(startDate).getUTCDay()];
+    return `${cycle}（${weekOrder.filter((day) => days.includes(day)).map((day) => dayNames[day]).join("・")}曜）`;
+  }
+  if (frequency === "monthly") {
+    const day = schedule?.monthDay ?? Number(startDate.slice(-2));
+    return `${cycle}（${day === "last" ? "月末" : `${day}日`}）`;
+  }
+  return cycle;
+}
 
 function dateBefore(date: string, offsetDays = 1) {
   return new Date(Date.parse(`${date}T00:00:00Z`) - offsetDays * 86_400_000).toISOString().slice(0, 10);
@@ -59,6 +92,9 @@ function newDraft(): RuleDraft {
     groupId: "",
     categoryId: "",
     frequency: "monthly",
+    interval: "1",
+    weekdays: [],
+    monthDay: "",
     startDate: todayInJapan(),
     endDate: "",
   };
@@ -74,6 +110,9 @@ function draftFromRule(rule: RecurringPayment): RuleDraft {
     groupId: rule.groupId ?? "",
     categoryId: rule.categoryId ?? "",
     frequency: rule.frequency,
+    interval: String(rule.schedule?.interval ?? 1),
+    weekdays: rule.schedule?.weekdays ?? [],
+    monthDay: String(rule.schedule?.monthDay ?? ""),
     startDate: rule.startDate,
     endDate: rule.endDate ?? "",
   };
@@ -107,22 +146,24 @@ export default function RecurringPage() {
       await seedDefaultData();
       const [nextRules, nextPayments, nextMethods, nextGroups, nextCategories, nextSkips] = await Promise.all([
         listRecurringPayments(true),
-        listPayments(),
+        listPayments(true),
         listPaymentMethods(true),
         listAllGroups(),
         listCategories(true),
         listRecurringOccurrenceSkips(true),
       ]);
-      // A deleted generated Payment is still a processed occurrence. Checking
-      // only listPayments() would incorrectly offer to re-create tombstones.
-      const cutoff = dateBefore(todayInJapan(), 366);
-      const ids = nextRules.filter((rule) => rule.isActive && !rule.deletedAt).flatMap((rule) =>
-        occurrencesThrough(rule, cutoff, todayInJapan()).map((date) => recurringPaymentId(rule.id, date)),
-      );
-      const existing = await Promise.all(ids.map((id) => getPayment(id)));
-      setHandledOccurrenceIds(new Set(ids.filter((_, index) => Boolean(existing[index]))));
+      // Count tombstones as processed without a separate IndexedDB request per due date.
+      const handled = new Set<string>();
+      for (const payment of nextPayments) {
+        if (payment.recurringPaymentId && payment.recurringOccurrenceDate) {
+          // An imported or older Payment may have a different ID. Its
+          // (rule, date) pair still identifies the processed occurrence.
+          handled.add(`recurring:${payment.recurringPaymentId}:${payment.recurringOccurrenceDate}`);
+        }
+      }
+      setHandledOccurrenceIds(handled);
       setRules(nextRules);
-      setPayments(nextPayments);
+      setPayments(nextPayments.filter((payment) => !payment.deletedAt));
       setMethods(nextMethods);
       setGroups(nextGroups);
       setCategories(nextCategories);
@@ -150,7 +191,8 @@ export default function RecurringPage() {
     [skips],
   );
   const due = useMemo<DueOccurrence[]>(() => {
-    const cutoff = dateBefore(today, 366);
+    // Match the scheduler's 366-day window, including today.
+    const cutoff = dateBefore(today, 365);
     return rules
       .filter((rule) => rule.isActive && !rule.deletedAt)
       .flatMap((rule) =>
@@ -161,6 +203,22 @@ export default function RecurringPage() {
   }, [handledOccurrenceIds, rules, skippedKeys, today]);
 
   const existing = rules.find((rule) => rule.id === editingId);
+  function previewAfter(ruleId?: string) {
+    const processed = ruleId && (handledOccurrenceIds.has(recurringPaymentId(ruleId, today)) || skippedKeys.has(`${ruleId}:${today}`));
+    return processed ? today : dateBefore(today);
+  }
+
+  const schedule = draftSchedule(draft);
+  const validDates = isCivilDate(draft.startDate) && (!draft.endDate || (isCivilDate(draft.endDate) && draft.endDate >= draft.startDate));
+  const preview = schedule && validDates ? {
+    frequency: draft.frequency,
+    startDate: draft.startDate,
+    endDate: draft.endDate || null,
+    schedule,
+    isActive: true,
+    deletedAt: null,
+  } : null;
+  const previewDate = preview && nextOccurrenceDate(preview, previewAfter(editingId ?? undefined));
   const selectableGroups = groups.filter((group) => group.status === "active" || group.id === existing?.groupId);
   const pendingConfirm = due.filter((item) => item.rule.recordingMode === "confirm");
   const pendingAutomatic = due.filter((item) => item.rule.recordingMode === "automatic");
@@ -203,7 +261,8 @@ export default function RecurringPage() {
     if (draft.amountType === "fixed" && amount === null) return setError("固定額のルールには金額が必要です。");
     if (draft.amountType === "variable" && draft.recordingMode === "automatic") return setError("変動額は「確認して記録」を選んでください。");
     if (!draft.paymentMethodId || !methods.some((method) => method.id === draft.paymentMethodId)) return setError("支払い方法を選択してください。");
-    if (!isCivilDate(draft.startDate) || (draft.endDate && !isCivilDate(draft.endDate)) || (draft.endDate && draft.endDate < draft.startDate)) {
+    if (!schedule) return setError("間隔は1〜9999の整数で入力してください。");
+    if (!validDates) {
       return setError("開始日・終了日の指定を確認してください。");
     }
     if (draft.groupId && !selectableGroups.some((group) => group.id === draft.groupId)) {
@@ -227,6 +286,7 @@ export default function RecurringPage() {
       groupId: draft.groupId || null,
       categoryId: draft.categoryId || null,
       frequency: draft.frequency,
+      schedule,
       startDate: draft.startDate,
       endDate: draft.endDate || null,
       isActive: existing?.isActive ?? true,
@@ -329,7 +389,7 @@ export default function RecurringPage() {
 
   function ruleCards(items: RecurringPayment[]) {
     return items.map((rule) => {
-      const next = rule.isActive ? nextOccurrenceDate(rule, dateBefore(today)) : null;
+      const next = nextOccurrenceDate(rule, previewAfter(rule.id));
       const method = methods.find((item) => item.id === rule.paymentMethodId);
       const group = groups.find((item) => item.id === rule.groupId);
       const category = categories.find((item) => item.id === rule.categoryId);
@@ -344,7 +404,7 @@ export default function RecurringPage() {
           <strong className="recurring-rule-price">{rule.amountType === "fixed" ? formatYen(rule.amount ?? 0) : rule.amount ? `見込み ${formatYen(rule.amount)}` : "金額は都度入力"}</strong>
         </div>
         <dl className="recurring-rule-details">
-          <div><dt>周期</dt><dd>{frequencyNames[rule.frequency]}</dd></div>
+          <div><dt>周期</dt><dd>{scheduleLabel(rule)}</dd></div>
           <div><dt>次回予定</dt><dd>{next ? formatDate(next) : rule.isActive && !rule.deletedAt ? "予定なし" : "停止中"}</dd></div>
           <div><dt>支払い方法</dt><dd>{method?.name ?? "不明"}{method && (!method.isActive || method.deletedAt) ? "（アーカイブ済み）" : ""}</dd></div>
           <div><dt>グループ</dt><dd>{rule.groupId ? group?.name ?? "削除済み・新規記録はグループなし" : "なし"}{group?.status === "archived" ? "（アーカイブ済み・新規記録はグループなし）" : ""}</dd></div>
@@ -361,7 +421,7 @@ export default function RecurringPage() {
 
   return <div className="page-narrow recurring-page">
     <OfflineAwareLink className="back-link" href="/settings">← 設定に戻る</OfflineAwareLink>
-    <div className="page-header"><div><div className="eyebrow">Recurring payments</div><h1>定期支払い</h1><p className="lede">毎週・毎月・毎年の支払い予定を管理します。固定額はサーバーで自動記録し、変動額は実額を確認して記録します。</p></div></div>
+    <div className="page-header"><div><div className="eyebrow">Recurring payments</div><h1>定期支払い</h1><p className="lede">日・週・月・年ごとに支払い予定を管理します。固定額は自動記録も選べます。変動額は実額を確認して記録します。</p></div></div>
 
     {identity.status !== "authenticated" ? <div className="recurring-connection-note" role="note">
       <strong>{identity.status === "local-only" ? "ローカル専用モードでは自動記録されません。" : "サーバー同期が未接続です。"}</strong>
@@ -383,7 +443,6 @@ export default function RecurringPage() {
         <div className="recurring-form-grid">
           <label className="field" htmlFor="recurring-payment-method"><span className="field-label">支払い方法</span><select id="recurring-payment-method" className="select-input" value={draft.paymentMethodId} onChange={(event) => setField("paymentMethodId", event.target.value)} required disabled={busy}><option value="">選択してください</option>{methods.filter((method) => method.isActive && !method.deletedAt || method.id === draft.paymentMethodId).map((method) => <option value={method.id} key={method.id}>{method.name}{!method.isActive || method.deletedAt ? "（アーカイブ済み）" : ""}</option>)}</select></label>
           <label className="field" htmlFor="recurring-recording-mode"><span className="field-label">記録方式</span><select id="recurring-recording-mode" className="select-input" value={draft.recordingMode} onChange={(event) => setField("recordingMode", event.target.value as RuleDraft["recordingMode"])} disabled={busy}><option value="automatic" disabled={draft.amountType === "variable"}>自動記録</option><option value="confirm">確認して記録</option></select></label>
-          <label className="field" htmlFor="recurring-frequency"><span className="field-label">周期</span><select id="recurring-frequency" className="select-input" value={draft.frequency} onChange={(event) => setField("frequency", event.target.value as RuleDraft["frequency"])} disabled={busy}><option value="weekly">毎週</option><option value="monthly">毎月</option><option value="yearly">毎年</option></select></label>
         </div>
         <div className="recurring-form-grid">
           <label className="field" htmlFor="recurring-group"><span className="field-label">グループ（任意）</span><select id="recurring-group" className="select-input" value={draft.groupId} onChange={(event) => setField("groupId", event.target.value)} disabled={busy}><option value="">なし</option>{selectableGroups.map((group) => <option value={group.id} key={group.id}>{group.name}{group.status === "archived" ? "（アーカイブ済み・新規記録はグループなし）" : ""}</option>)}{draft.groupId && !selectableGroups.some((group) => group.id === draft.groupId) ? <option value={draft.groupId}>利用不可（グループを選び直してください）</option> : null}</select></label>
@@ -393,7 +452,57 @@ export default function RecurringPage() {
           <label className="field" htmlFor="recurring-start-date"><span className="field-label">開始日</span><input id="recurring-start-date" className="text-input" type="date" value={draft.startDate} onChange={(event) => setField("startDate", event.target.value)} required disabled={busy} /></label>
           <label className="field" htmlFor="recurring-end-date"><span className="field-label">終了日（任意）</span><input id="recurring-end-date" className="text-input" type="date" min={draft.startDate} value={draft.endDate} onChange={(event) => setField("endDate", event.target.value)} disabled={busy} /></label>
         </div>
-        <p className="helper-text recurring-mode-help">日付は日本時間です。毎月29〜31日の短い月、毎年2月29日の平年はその月の末日を予定日とします。</p>
+        <div className="recurring-cycle">
+          <label className="field" htmlFor="recurring-interval">
+            <span className="field-label">繰り返し間隔</span>
+            <input id="recurring-interval" className="text-input" type="number" inputMode="numeric" min="1" max="9999" step="1"
+              value={draft.interval} onChange={(event) => setField("interval", event.target.value)} required disabled={busy} />
+          </label>
+          <label className="field" htmlFor="recurring-frequency">
+            <span className="field-label">周期</span>
+            <select id="recurring-frequency" className="select-input" value={draft.frequency}
+              onChange={(event) => setField("frequency", event.target.value as RuleDraft["frequency"])} disabled={busy}>
+              {Object.entries(frequencyNames).map(([value, unit]) => <option key={value} value={value}>{unit}ごと</option>)}
+            </select>
+          </label>
+        </div>
+        {draft.frequency === "weekly" ? <>
+          <div className="field" role="group" aria-labelledby="recurring-weekdays">
+            <span className="field-label" id="recurring-weekdays">曜日（複数選択可）</span>
+            <div className="recurring-weekdays">
+              {weekOrder.map((day) => {
+                const selected = draft.weekdays.includes(day);
+                return <button key={day} type="button" disabled={busy} aria-label={`${dayNames[day]}曜日`} aria-pressed={selected}
+                  onClick={() => setField("weekdays", selected ? draft.weekdays.filter((item) => item !== day) : [...draft.weekdays, day])}>
+                  {dayNames[day]}
+                </button>;
+              })}
+            </div>
+          </div>
+          <p className="helper-text recurring-mode-help">未選択の場合は開始日と同じ曜日です。月曜始まりで、開始日を含む週から数えます。</p>
+        </> : null}
+        {draft.frequency === "monthly" ? <label className="field" htmlFor="recurring-month-day">
+          <span className="field-label">月の予定日</span>
+          <select id="recurring-month-day" className="select-input" value={draft.monthDay}
+            onChange={(event) => setField("monthDay", event.target.value)} disabled={busy}>
+            <option value="">開始日と同じ日</option>
+            <option value="last">月末</option>
+            {Array.from({ length: 31 }, (_, index) => <option key={index} value={index + 1}>{index + 1}日</option>)}
+          </select>
+        </label> : null}
+        {draft.frequency === "monthly" || draft.frequency === "yearly" ? <p className="helper-text recurring-mode-help">
+          {draft.frequency === "monthly" ? "指定日がない月だけ末日に繰り上げます。月末を選ぶと常にその月の最終日です。" : "開始日と同じ月日です。2月29日は平年のみ2月28日になります。"}
+        </p> : null}
+        <div className="recurring-preview" aria-live="polite">
+          {loading ? "予定を確認しています…" : preview ? <>
+            <span>{scheduleLabel(preview)}</span>
+            <strong>{existing?.isActive === false ? "再開時の次回予定" : "次回予定"}（日本時間）　{previewDate ? formatDate(previewDate) : "予定なし"}</strong>
+          </> : schedule ? "開始日・終了日の指定を確認してください。" : "間隔は1〜9999の整数で入力してください。"}
+        </div>
+        {editingId || (draft.startDate < today && draft.recordingMode === "automatic") ? <p className="helper-text recurring-mode-help">
+          {editingId ? "変更後の条件で過去の未処理分も再計算します。記録済み・スキップ済みの日付はそのままです。" : null}
+          {draft.startDate < today && draft.recordingMode === "automatic" ? "直近366日分の未処理の予定が自動で記録される場合があります。" : null}
+        </p> : null}
         <button className="primary-button recurring-save" type="submit" disabled={busy}>{busy ? "保存中…" : editingId ? "ルールを更新" : "ルールを追加"}</button>
       </form>
     </section>
@@ -408,7 +517,7 @@ export default function RecurringPage() {
       <div className="panel-heading"><h2 id="recurring-pending-heading">確認待ちの予定</h2><span className="helper-text">{pendingConfirm.length}件</span></div>
       <p className="helper-text">記録するまでPaymentは作成されません。スキップした回は未確認に戻らず、schedulerも記録しません。</p>
       {pendingConfirm.length === 0 ? <div className="empty-state">確認待ちの予定はありません。</div> : <div className="recurring-occurrence-list">{pendingConfirm.slice(0, 30).map((item) => <article className="recurring-occurrence" key={item.paymentId}>
-        <div><strong>{item.rule.name}</strong><span className="helper-text">{formatDate(item.date)}　{frequencyNames[item.rule.frequency]}{item.rule.amountType === "fixed" ? ` · ${formatYen(item.rule.amount ?? 0)}` : item.rule.amount ? ` · 見込み ${formatYen(item.rule.amount)}` : ""}</span></div>
+        <div><strong>{item.rule.name}</strong><span className="helper-text">{formatDate(item.date)}　{scheduleLabel(item.rule)}{item.rule.amountType === "fixed" ? ` · ${formatYen(item.rule.amount ?? 0)}` : item.rule.amount ? ` · 見込み ${formatYen(item.rule.amount)}` : ""}</span></div>
         <div className="recurring-occurrence-actions">
           {item.rule.amountType === "variable" ? <form className="recurring-record-form" onSubmit={(event) => { event.preventDefault(); void recordOccurrence(item, actualAmounts[item.paymentId]); }}>
             <input className="text-input" aria-label={`${item.rule.name} ${item.date} の実額`} inputMode="numeric" type="text" pattern="[0-9]*" placeholder="実際の金額（円）" required disabled={busy} value={actualAmounts[item.paymentId] ?? ""} onChange={(event) => setActualAmounts((current) => ({ ...current, [item.paymentId]: event.target.value.replace(/[^0-9]/g, "") }))} />
@@ -417,18 +526,19 @@ export default function RecurringPage() {
           <button type="button" className="small-button ghost" disabled={busy} onClick={() => void toggleOccurrenceSkip(item, true)}>スキップ</button>
         </div>
       </article>)}</div>}
-      {pendingConfirm.length > 30 ? <p className="helper-text recurring-more">直近の30件を表示しています。</p> : null}
+      {pendingConfirm.length > 30 ? <p className="helper-text recurring-more">古い予定から30件を表示しています。</p> : null}
     </section>
 
     <section className="panel recurring-section" aria-labelledby="recurring-fixed-heading">
       <div className="panel-heading"><h2 id="recurring-fixed-heading">自動記録の未反映</h2><span className="helper-text">{pendingAutomatic.length}件</span></div>
       <p className="helper-text">自動記録の固定額はサーバーが予定日に記録します。未反映があるときは同期を確認してください。ローカル専用・オフラインでは手動記録もできます。</p>
+      {pendingAutomatic.length > 15 ? <p className="helper-text recurring-more">古い予定から15件を表示しています。</p> : null}
       {pendingAutomatic.length > 0 ? <div className="recurring-occurrence-list">{pendingAutomatic.slice(0, 15).map((item) => <div className="recurring-occurrence" key={item.paymentId}><div><strong>{item.rule.name}</strong><span className="helper-text">{formatDate(item.date)}　{formatYen(item.rule.amount ?? 0)}</span></div><button type="button" className="small-button" disabled={busy} onClick={() => void recordOccurrence(item)}>手動で記録</button></div>)}</div> : <div className="empty-state">未反映の自動記録予定はありません。</div>}
     </section>
 
     {skippedOccurrences.length > 0 ? <section className="panel recurring-section" aria-labelledby="recurring-skipped-heading">
       <div className="panel-heading"><h2 id="recurring-skipped-heading">スキップ済み</h2><span className="helper-text">{skippedOccurrences.length}件</span></div>
-      <p className="helper-text">スキップした回は支払いを作成しません。取り消した場合は確認待ちに戻ります。</p>
+      <p className="helper-text">スキップした回は支払いを作成しません。取り消した場合は現在のルールに該当する回だけが再び記録対象になります。</p>
       <div className="recurring-occurrence-list">{skippedVisible.map((skip) => {
         const rule = rules.find((candidate) => candidate.id === skip.recurringPaymentId);
         if (!rule) return null;

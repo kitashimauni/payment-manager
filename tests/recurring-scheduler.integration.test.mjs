@@ -70,10 +70,10 @@ integrationDescribe("recurring fixed-amount scheduler with PostgreSQL", () => {
     await sql`
       INSERT INTO recurring_payments (
         id, user_id, name, amount, amount_type, recording_mode, payment_method_id,
-        start_date, end_date, frequency, is_active
+        start_date, end_date, frequency, schedule, is_active
       ) VALUES (
         ${id}, ${userId}, ${id}, ${amount}, ${amountType}, ${recordingMode}, ${methodId},
-        ${startDate}::date, ${endDate}::date, ${frequency}, ${active}
+        ${startDate}::date, ${endDate}::date, ${frequency}, ${options.schedule ? sql.json(options.schedule) : null}, ${active}
       )
     `;
   }
@@ -112,6 +112,45 @@ integrationDescribe("recurring fixed-amount scheduler with PostgreSQL", () => {
     expect(after).toHaveLength(3);
     expect(after[0].deleted_at).not.toBeNull();
     expect(after[1].amount).toBe(2500);
+  });
+
+  it("keeps records and skips across weekday edits and repeated ticks", async () => {
+    await createRule("biweekly", {
+      startDate: "2026-03-04", frequency: "weekly", schedule: { interval: 2, weekdays: [1, 4] },
+    });
+    await sql`
+      INSERT INTO recurring_occurrence_skips (id, user_id, recurring_payment_id, occurrence_date)
+      VALUES ('recurring-skip:biweekly:2026-03-19', ${userId}, 'biweekly', '2026-03-19')
+    `;
+    const tick = () => recordDueFixedPayments(sql, clock, () => {}, userId);
+    expect(await tick()).toMatchObject({ created: 3, scanned: 4 });
+    await sql`
+      UPDATE recurring_payments SET schedule = ${sql.json({ interval: 2, weekdays: [1, 4, 5] })}
+      WHERE user_id = ${userId} AND id = 'biweekly'
+    `;
+    expect(await tick()).toMatchObject({ created: 2, scanned: 6 });
+    expect(await tick()).toMatchObject({ created: 0, scanned: 6 });
+    const rows = await sql`
+      SELECT id FROM payments WHERE user_id = ${userId} ORDER BY recurring_occurrence_date
+    `;
+    expect(rows.map((row) => row.id)).toEqual(
+      ["05", "06", "16", "20", "30"].map((day) => recurringPaymentId("biweekly", `2026-03-${day}`)),
+    );
+  });
+
+  it("distinguishes the 30th from month end and records daily intervals at JST midnight", async () => {
+    await createRule("last", { startDate: "2026-02-01", schedule: { interval: 1, monthDay: "last" } });
+    await createRule("thirty", { startDate: "2026-02-01", schedule: { interval: 1, monthDay: 30 } });
+    await createRule("daily", { startDate: "2026-03-28", frequency: "daily", schedule: { interval: 3 } });
+    const tick = (at) => recordDueFixedPayments(sql, new Date(at), () => {}, userId);
+    expect((await tick("2026-03-30T14:59:59Z")).created).toBe(4);
+    expect((await tick("2026-03-30T15:00:00Z")).created).toBe(2);
+    const rows = await sql`SELECT id FROM payments WHERE user_id = ${userId} ORDER BY id`;
+    expect(rows.map((row) => row.id)).toEqual([
+      "recurring:daily:2026-03-28", "recurring:daily:2026-03-31",
+      "recurring:last:2026-02-28", "recurring:last:2026-03-31",
+      "recurring:thirty:2026-02-28", "recurring:thirty:2026-03-30",
+    ]);
   });
 
   it("omits an archived group only for newly recorded occurrences", async () => {

@@ -278,7 +278,13 @@ h3 { margin-bottom: 0; }
 .recurring-connection-note p { margin: 5px 0 0; color: #775d43; font-size: 12px; }
 .recurring-connection-ready { border-color: #cce1db; background: #f3fffb; color: #37645d; }
 .recurring-section { margin-top: 18px; }
-.recurring-form { display: grid; gap: 15px; }
+.recurring-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 15px; }
+.recurring-form .field { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.recurring-cycle { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.recurring-weekdays { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
+.recurring-weekdays button { min-height: 44px; padding: 0; border: 1px solid var(--line); border-radius: 11px; background: #fff; color: var(--ink); font-weight: 700; }
+.recurring-weekdays button[aria-pressed="true"] { background: var(--teal); border-color: var(--teal); color: #fff; }
+.recurring-preview { display: flex; flex-wrap: wrap; gap: 4px 12px; justify-content: space-between; padding: 12px 14px; border-radius: 12px; color: #1d5c59; background: #dcf1ef; font-size: 13px; }
 .recurring-form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; }
 .recurring-mode-help { margin: -5px 0 0; line-height: 1.6; }
 .recurring-save { margin: 4px 0 0; }

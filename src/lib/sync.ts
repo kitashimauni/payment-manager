@@ -1,5 +1,5 @@
 import type { SyncChange, SyncPullResponse, SyncPushResponse } from "./types";
-import { defaultRecordingMode, isCivilDate, recurringOccurrenceSkipId } from "./recurring";
+import { defaultRecordingMode, isCivilDate, isRecurringFrequency, isRecurringSchedule, recurringOccurrenceSkipId } from "./recurring";
 import { MAX_PRESET_ITEMS } from "./payment-preset";
 
 export class SyncResponseValidationError extends Error {
@@ -117,7 +117,8 @@ function recurringChange(type: "RECURRING_UPSERT" | "RECURRING_DELETE", entityId
     throw new SyncResponseValidationError("variable recurring rules require confirm recording");
   }
   const frequency = payload.frequency;
-  if (frequency !== "weekly" && frequency !== "monthly" && frequency !== "yearly") throw new SyncResponseValidationError("change.payload.frequency is invalid");
+  if (!isRecurringFrequency(frequency)) throw new SyncResponseValidationError("change.payload.frequency is invalid");
+  if (!isRecurringSchedule(frequency, payload.schedule)) throw new SyncResponseValidationError("change.payload.schedule is invalid");
   const amount = payload.amount === null ? null : positiveInteger(payload.amount, "change.payload.amount");
   if (amountType === "fixed" && amount === null) throw new SyncResponseValidationError("fixed recurring amount is required");
   const name = stringValue(payload.name, "change.payload.name", 80);
@@ -131,7 +132,9 @@ function recurringChange(type: "RECURRING_UPSERT" | "RECURRING_DELETE", entityId
     paymentMethodId: stringValue(payload.paymentMethodId, "change.payload.paymentMethodId"),
     groupId: nullableString(payload.groupId, "change.payload.groupId"),
     categoryId: nullableString(payload.categoryId, "change.payload.categoryId"),
-    startDate, endDate, frequency, isActive: booleanValue(payload.isActive, "change.payload.isActive"),
+    startDate, endDate, frequency,
+    ...(payload.schedule === undefined ? {} : { schedule: payload.schedule }),
+    isActive: booleanValue(payload.isActive, "change.payload.isActive"),
   } };
 }
 

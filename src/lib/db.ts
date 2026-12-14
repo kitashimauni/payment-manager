@@ -16,7 +16,7 @@ import { defaultPaymentMethods } from "./default-payment-methods";
 import { paymentMethodDrafts, type PaymentMethodDraft } from "./payment-method-draft";
 import { normalizePayment } from "./payment";
 import { buildPresetPayments, resolvePresetItems, type ResolvedPresetItem } from "./payment-preset";
-import { defaultRecordingMode, recurringOccurrenceSkipId, recurringPaymentId } from "./recurring";
+import { defaultRecordingMode, isCivilDate, isRecurringFrequency, isRecurringSchedule, recurringOccurrenceSkipId, recurringPaymentId } from "./recurring";
 import { parseSyncPullResponse, parseSyncPushResponse } from "./sync";
 import type { PaymentExportData } from "./payment-export";
 
@@ -346,6 +346,14 @@ function mergeImportedPreset(incoming: PaymentPreset, current: PaymentPreset | u
   return changed ? next : null;
 }
 
+// Older backups and peers cannot explicitly reset the schedule. Current
+// clients send interval 1 to restore start-date based repetition.
+function withPreviousSchedule(rule: RecurringPayment, previous?: RecurringPayment): RecurringPayment {
+  return !rule.schedule && previous?.schedule && previous.frequency === rule.frequency
+    ? { ...rule, schedule: previous.schedule }
+    : rule;
+}
+
 export function importPaymentBackup(data: PaymentExportData) {
   const changes: LocalDataChange[] = [];
   return runWriteTransaction<PaymentImportResult>(["groups", "categories", "paymentMethods", "recurringPayments", "recurringOccurrenceSkips", "paymentPresets", "payments", "settings", "outbox"], (transaction, complete, fail) => {
@@ -461,9 +469,12 @@ export function importPaymentBackup(data: PaymentExportData) {
             return;
           }
 
-          transaction.objectStore(storeName).put(value);
-          const operation = "deletedAt" in value && value.deletedAt && deleted ? deleted : upsert;
-          addOutboxOperation(transaction, operation, value.id, value);
+          const incoming = storeName === "recurringPayments"
+            ? withPreviousSchedule(value, current as RecurringPayment | undefined)
+            : value;
+          transaction.objectStore(storeName).put(incoming);
+          const operation = "deletedAt" in incoming && incoming.deletedAt && deleted ? deleted : upsert;
+          addOutboxOperation(transaction, operation, incoming.id, incoming);
           changes.push({ kind: storeName, entityId: value.id, source: "local" });
           applied += 1;
           finishRequest();
@@ -705,6 +716,12 @@ export function getRecurringPayment(id: string) {
 }
 
 export function saveRecurringPayment(rule: RecurringPayment, expectedUpdatedAt?: string) {
+  if (!isRecurringFrequency(rule.frequency) || !isRecurringSchedule(rule.frequency, rule.schedule)) {
+    return Promise.reject(new Error("繰り返しの設定が正しくありません。"));
+  }
+  if (!isCivilDate(rule.startDate) || (rule.endDate !== null && (!isCivilDate(rule.endDate) || rule.endDate < rule.startDate))) {
+    return Promise.reject(new Error("開始日・終了日の指定を確認してください。"));
+  }
   const normalized = normalizeRecurringPayment(rule);
   return runWriteTransaction<RecurringPayment>(["recurringPayments", "outbox"], (transaction, complete, fail) => {
     const store = transaction.objectStore("recurringPayments");
@@ -1625,6 +1642,9 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
             const remote = remoteEntity(change);
             const key = changeEntityKey(change);
             const previousEntity = localByKey.get(key);
+            if (change.type === "RECURRING_UPSERT" || change.type === "RECURRING_DELETE") {
+              remote.value = withPreviousSchedule(change.payload, previousEntity as RecurringPayment | undefined);
+            }
             if (change.type === "PAYMENT_UPSERT" || change.type === "PAYMENT_DELETE") {
               const previous = previousEntity as Payment | undefined;
               remote.value = {

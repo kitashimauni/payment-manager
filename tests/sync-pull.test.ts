@@ -118,6 +118,14 @@ describe("sync pull cursor", () => {
     expect(() => parseSyncPullResponse({ changes: [{ ...changes[0], payload: { ...rule, startDate: "2026-02-30" } }], nextCursor: null, hasMore: false })).toThrow("startDate");
     expect(() => parseSyncPullResponse({ changes: [{ ...changes[0], payload: { ...rule, amount: null } }], nextCursor: null, hasMore: false })).toThrow("fixed recurring amount");
 
+    const pullSchedule = (schedule: unknown) => parseSyncPullResponse({
+      changes: [{ ...changes[0], payload: { ...rule, schedule } }], nextCursor: null, hasMore: false,
+    });
+    const schedule = { interval: 2, monthDay: "last" };
+    expect(pullSchedule(schedule).changes[0]).toMatchObject({ payload: { schedule } });
+    expect(() => pullSchedule({ interval: 1, weekdays: [4] })).toThrow("schedule");
+    expect(() => pullSchedule({ interval: 0 })).toThrow("schedule");
+
     const payment = {
       id: "recurring:monthly-rent:2026-01-31", amount: 80000, title: "家賃",
       paymentMethodId: "cash", groupId: null, categoryId: null, isSecret: false,

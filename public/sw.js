@@ -1,5 +1,5 @@
-const STATIC_CACHE = "payment-log-static-v4";
-const RUNTIME_CACHE = "payment-log-runtime-v4";
+const STATIC_CACHE = "payment-log-static-v5";
+const RUNTIME_CACHE = "payment-log-runtime-v5";
 const PRECACHE_URLS = [
   "/",
   "/payments",

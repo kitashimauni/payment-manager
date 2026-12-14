@@ -101,6 +101,7 @@ function recurringRecord(row: typeof recurringPayments.$inferSelect): PullRecord
         startDate: row.startDate,
         endDate: row.endDate,
         frequency: row.frequency,
+        schedule: row.schedule ?? { interval: 1 },
         isActive: row.isActive,
         createdAt: row.createdAt.toISOString(),
         updatedAt: row.updatedAt.toISOString(),
