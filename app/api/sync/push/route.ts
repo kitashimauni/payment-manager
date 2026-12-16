@@ -282,7 +282,10 @@ export async function POST(request: Request) {
         if (!method) {
           const defaultName = defaultPaymentMethodName(paymentMethodId);
           if (defaultName) {
-            const timestamp = new Date();
+            // A reference can materialize a default before its first real
+            // edit arrives from an offline device. Do not version that
+            // implicit baseline with the (possibly much later) server clock.
+            const timestamp = new Date(0);
             await transaction
               .insert(paymentMethods)
               .values({

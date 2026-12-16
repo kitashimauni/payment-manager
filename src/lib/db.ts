@@ -43,6 +43,23 @@ type SyncOptions = {
 type StoreName = (typeof STORE_NAMES)[number];
 type LocalEntityStoreName = Exclude<StoreName, "outbox" | "syncState">;
 
+// Provenance belongs to IndexedDB only, not to PaymentMethod, Outbox or JSON.
+type StoredPaymentMethod = PaymentMethod & { localDefaultSeededAt?: string };
+
+function withoutLocalSeed(method: StoredPaymentMethod): PaymentMethod {
+  const { localDefaultSeededAt: _seed, ...value } = method;
+  return value;
+}
+
+function isUntouchedDefaultSeed(method: StoredPaymentMethod | undefined) {
+  return Boolean(method?.localDefaultSeededAt &&
+    method.createdAt === method.localDefaultSeededAt &&
+    method.updatedAt === method.localDefaultSeededAt &&
+    method.id === `default-method-${method.sortOrder}` &&
+    method.name === defaultPaymentMethods[method.sortOrder] &&
+    method.isActive && method.deletedAt === null);
+}
+
 export const OUTBOX_CHANGED_EVENT = "payment-manager:outbox-changed";
 export const SYNC_STATE_CHANGED_EVENT = "payment-manager:sync-state-changed";
 export const LOCAL_DATA_CHANGED_EVENT = "payment-manager:local-data-changed";
@@ -354,7 +371,7 @@ export function importPaymentBackup(data: PaymentExportData) {
     const requests = [
       ...data.groups.map((group) => ({ storeName: "groups" as const, value: normalizeGroup(group), upsert: "GROUP_UPSERT" as const, deleted: "GROUP_DELETE" as const })),
       ...data.categories.map((category) => ({ storeName: "categories" as const, value: category, upsert: "CATEGORY_UPSERT" as const, deleted: "CATEGORY_DELETE" as const })),
-      ...data.paymentMethods.map((method) => ({ storeName: "paymentMethods" as const, value: method, upsert: "PAYMENT_METHOD_UPSERT" as const, deleted: undefined })),
+      ...data.paymentMethods.map((method) => ({ storeName: "paymentMethods" as const, value: withoutLocalSeed(method), upsert: "PAYMENT_METHOD_UPSERT" as const, deleted: undefined })),
       ...(data.recurringPayments ?? []).map((rule) => ({ storeName: "recurringPayments" as const, value: rule, upsert: "RECURRING_UPSERT" as const, deleted: "RECURRING_DELETE" as const })),
       ...(data.recurringOccurrenceSkips ?? []).map((skip) => ({ storeName: "recurringOccurrenceSkips" as const, value: skip, upsert: "RECURRING_SKIP_UPSERT" as const, deleted: undefined })),
       ...(data.paymentPresets ?? []).map((preset) => ({ storeName: "paymentPresets" as const, value: preset, upsert: "PRESET_UPSERT" as const, deleted: "PRESET_DELETE" as const })),
@@ -482,13 +499,31 @@ export function importPaymentBackup(data: PaymentExportData) {
   });
 }
 
-export async function seedDefaultData() {
-  const existing = await getAll<PaymentMethod>("paymentMethods");
-  const timestamp = now();
-  if (existing.length === 0) {
-    await Promise.all(
-      defaultPaymentMethods.map((name, index) =>
-        put<PaymentMethod>("paymentMethods", {
+export function seedDefaultData() {
+  // Read and insert in one transaction: concurrent initializations or remote
+  // applications cannot overwrite rows created between a read and a write.
+  return runWriteTransaction<void>(["paymentMethods", "settings", "syncState"], (transaction, complete, fail) => {
+    const methods = transaction.objectStore("paymentMethods");
+    const settings = transaction.objectStore("settings");
+    const syncState = transaction.objectStore("syncState");
+    const timestamp = now();
+    let remaining = 3;
+    const read = <T>(request: IDBRequest<T>, initialize: (value: T) => void) => {
+      request.onsuccess = () => {
+        try {
+          initialize(request.result);
+          if (--remaining === 0) complete(undefined);
+        } catch (cause) {
+          fail(cause);
+        }
+      };
+      request.onerror = () => fail(request.error ?? new Error("Initial data lookup failed"));
+    };
+
+    read(methods.count(), (count) => {
+      if (count !== 0) return;
+      defaultPaymentMethods.forEach((name, index) => {
+        methods.add({
           id: `default-method-${index}`,
           name,
           sortOrder: index,
@@ -496,21 +531,23 @@ export async function seedDefaultData() {
           createdAt: timestamp,
           updatedAt: timestamp,
           deletedAt: null,
-        }),
-      ),
-    );
-  }
-  const [settings, syncState] = await Promise.all([get<UserSettings>("settings", "local"), get<SyncState>("syncState", "default")]);
-  if (!settings) await put<UserSettings>("settings", { id: "local", currentGroupId: null, createdAt: timestamp, updatedAt: timestamp });
-  if (!syncState) {
-    await put<SyncState>("syncState", {
-      id: "default",
-      cursor: null,
-      lastSyncedAt: null,
-      migrationConfirmed: false,
-      syncOwnerUserId: null,
+          localDefaultSeededAt: timestamp,
+        } satisfies StoredPaymentMethod);
+      });
     });
-  }
+    read(settings.get("local"), (existing) => {
+      if (!existing) settings.add({ id: "local", currentGroupId: null, createdAt: timestamp, updatedAt: timestamp } satisfies UserSettings);
+    });
+    read(syncState.get("default"), (existing) => {
+      if (!existing) syncState.add({
+        id: "default",
+        cursor: null,
+        lastSyncedAt: null,
+        migrationConfirmed: false,
+        syncOwnerUserId: null,
+      } satisfies SyncState);
+    });
+  });
 }
 
 export async function listPayments(includeDeleted = false) {
@@ -1193,8 +1230,8 @@ export function removeGroup(id: string) {
 }
 
 export async function listPaymentMethods(includeArchived = false) {
-  const methods = await getAll<PaymentMethod>("paymentMethods");
-  return methods
+  const methods = await getAll<StoredPaymentMethod>("paymentMethods");
+  return methods.map(withoutLocalSeed)
     .filter((method) => includeArchived || (method.isActive && !method.deletedAt))
     .sort(comparePaymentMethods);
 }
@@ -1255,7 +1292,7 @@ export function commitPaymentMethodChanges(snapshot: PaymentMethod[], draft: Pay
     const request = store.getAll();
     request.onsuccess = () => {
       try {
-        const current = request.result as PaymentMethod[];
+        const current = (request.result as StoredPaymentMethod[]).map(withoutLocalSeed);
         const currentById = new Map(current.map((method) => [method.id, method]));
         if (orderingChanged && current.some((method) => !baselineById.has(method.id))) {
           throw new Error("編集中に別の支払い方法が追加されました。下書きは保持されています。必要な内容を控え、『変更を破棄』で最新状態を読み込んで編集し直してください。");
@@ -1332,7 +1369,7 @@ function updateStoredPaymentMethod(id: string, update: (current: PaymentMethod, 
     const request = store.getAll();
     request.onsuccess = () => {
       try {
-        const all = request.result as PaymentMethod[];
+        const all = (request.result as StoredPaymentMethod[]).map(withoutLocalSeed);
         const current = all.find((method) => method.id === id);
         if (!current || current.deletedAt) throw new Error("支払い方法が見つかりません。再読み込みしてください。");
         const saved = update(current, all);
@@ -1405,7 +1442,7 @@ export function movePaymentMethod(id: string, direction: -1 | 1) {
     const request = store.getAll();
     request.onsuccess = () => {
       try {
-        const all = (request.result as PaymentMethod[]).sort(comparePaymentMethods);
+        const all = (request.result as StoredPaymentMethod[]).map(withoutLocalSeed).sort(comparePaymentMethods);
         const active = all.filter((method) => method.isActive && !method.deletedAt);
         const index = active.findIndex((method) => method.id === id);
         if (index < 0) throw new Error("移動する支払い方法が見つかりません。再読み込みしてください。");
@@ -1437,11 +1474,11 @@ export function movePaymentMethod(id: string, direction: -1 | 1) {
 }
 
 export function getPaymentMethod(id: string) {
-  return get<PaymentMethod>("paymentMethods", id);
+  return get<StoredPaymentMethod>("paymentMethods", id).then((method) => method ? withoutLocalSeed(method) : undefined);
 }
 
 export function savePaymentMethod(method: PaymentMethod) {
-  return saveWithOutbox("paymentMethods", "PAYMENT_METHOD_UPSERT", method);
+  return saveWithOutbox("paymentMethods", "PAYMENT_METHOD_UPSERT", withoutLocalSeed(method));
 }
 
 export async function getSettings() {
@@ -1568,7 +1605,7 @@ function remoteEntity(change: SyncChange): { storeName: LocalEntityStoreName; va
     case "PRESET_DELETE":
       return { storeName: "paymentPresets", value: change.payload };
     case "PAYMENT_METHOD_UPSERT":
-      return { storeName: "paymentMethods", value: change.payload };
+      return { storeName: "paymentMethods", value: withoutLocalSeed(change.payload) };
     case "PAYMENT_UPSERT":
     case "PAYMENT_DELETE":
       return { storeName: "payments", value: normalizePayment(change.payload) };
@@ -1597,7 +1634,7 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
       let recurringRules: RecurringPayment[] = [];
       let recurringSkips: RecurringOccurrenceSkip[] = [];
       let paymentPresets: PaymentPreset[] = [];
-      let paymentMethods: PaymentMethod[] = [];
+      let paymentMethods: StoredPaymentMethod[] = [];
       let payments: Payment[] = [];
       let settings: UserSettings[] = [];
       let outbox: OutboxEntry[] = [];
@@ -1646,7 +1683,14 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
             }
             const recurringTombstone = (change.type === "PAYMENT_DELETE") &&
               Boolean((remote.value as Payment).recurringPaymentId && (remote.value as Payment).deletedAt);
-            if (!recurringTombstone && !shouldApplyRemote(previousEntity, remote.value, pendingKeys.has(key))) {
+            const hasPendingLocalChange = pendingKeys.has(key);
+            // A locally seeded default is a placeholder, not a real edit. Once
+            // a server row replaces it (or the user edits it), provenance is gone
+            // and subsequent merges use ordinary LWW. Never infer this for legacy rows.
+            const replaceDefaultSeed = change.type === "PAYMENT_METHOD_UPSERT" &&
+              !hasPendingLocalChange && isUntouchedDefaultSeed(previousEntity as StoredPaymentMethod | undefined);
+            if (!recurringTombstone && !replaceDefaultSeed &&
+              !shouldApplyRemote(previousEntity, remote.value, hasPendingLocalChange)) {
               continue;
             }
             transaction.objectStore(remote.storeName).put(remote.value);
@@ -1694,7 +1738,7 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
       readAll<RecurringPayment>("recurringPayments", (values) => { recurringRules = values; });
       readAll<RecurringOccurrenceSkip>("recurringOccurrenceSkips", (values) => { recurringSkips = values; });
       readAll<PaymentPreset>("paymentPresets", (values) => { paymentPresets = values; });
-      readAll<PaymentMethod>("paymentMethods", (values) => { paymentMethods = values; });
+      readAll<StoredPaymentMethod>("paymentMethods", (values) => { paymentMethods = values; });
       readAll<Payment>("payments", (values) => { payments = values; });
       readAll<UserSettings>("settings", (values) => { settings = values; });
       readAll<OutboxEntry>("outbox", (values) => { outbox = values; });
