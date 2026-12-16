@@ -25,6 +25,8 @@ import { OfflineAwareLink } from "@/components/offline-aware-link";
 import { Toast } from "@/components/toast";
 import { warmOfflineRoutes } from "@/lib/pwa";
 import { createPayment } from "@/lib/payment";
+import { resolveSelectedPaymentMethodId } from "@/lib/payment-method-selection";
+import { createLatestRefresh } from "@/lib/latest-refresh";
 import { presetExecutionError, resolvePresetItems } from "@/lib/payment-preset";
 import { isPaymentVisible } from "@/lib/payment-search";
 import { isCivilDate, todayInJapan } from "@/lib/recurring";
@@ -74,6 +76,7 @@ export default function HomePage() {
   const presetInFlight = useRef(false);
   const runPanelRef = useRef<HTMLElement | null>(null);
   const [toast, setToast] = useState<{ message: string; payment?: Payment } | null>(null);
+  const [latestRefresh] = useState(createLatestRefresh);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -94,10 +97,10 @@ export default function HomePage() {
   );
   const runValidationError = runPreset ? presetExecutionError(resolvedRunItems) : null;
 
-  async function refresh() {
-    try {
+  function refresh() {
+    return latestRefresh.run(async () => {
       await seedDefaultData();
-      const [nextMethods, nextDisplayMethods, nextGroups, nextCategories, nextPresets, nextSettings, nextPayments] = await Promise.all([
+      return Promise.all([
         listPaymentMethods(),
         listPaymentMethods(true),
         listAllGroups(),
@@ -106,6 +109,13 @@ export default function HomePage() {
         getSettings(),
         listPayments(),
       ]);
+    }, ([nextMethods, nextDisplayMethods, nextGroups, nextCategories, nextPresets, nextSettings, nextPayments]) => {
+      let remembered: string | null = null;
+      try {
+        remembered = window.localStorage.getItem("payment-log:last-method");
+      } catch {
+        // Storage is optional; the current or first active method still works.
+      }
       setMethods(nextMethods);
       setDisplayMethods(nextDisplayMethods);
       setGroups(nextGroups);
@@ -115,20 +125,20 @@ export default function HomePage() {
       setSelectedCategoryId((current) => nextCategories.some((category) => category.id === current && category.isActive && !category.deletedAt) ? current : "");
       setSettings(nextSettings ?? null);
       setRecent(nextPayments.filter((payment) => isPaymentVisible(payment)).slice(0, 4));
-      if (!selectedMethodId) {
-        const remembered = window.localStorage.getItem("payment-log:last-method");
-        setSelectedMethodId(remembered && nextMethods.some((method) => method.id === remembered) ? remembered : nextMethods[0]?.id ?? "");
-      }
-    } catch (cause) {
+      setSelectedMethodId((current) => resolveSelectedPaymentMethodId(current, remembered, nextMethods));
+    }, (cause) => {
       setError(cause instanceof Error ? cause.message : "データを読み込めませんでした。");
-    } finally {
-      setLoading(false);
-    }
+    }, () => setLoading(false));
   }
 
   useEffect(() => {
     void refresh();
-    return subscribeToLocalDataChanges(() => void refresh());
+    const unsubscribe = subscribeToLocalDataChanges(() => void refresh());
+    return () => {
+      unsubscribe();
+      // Invalidate unfinished reads on unmount (including effect replays).
+      latestRefresh.invalidate();
+    };
   }, []);
 
   useEffect(() => {
