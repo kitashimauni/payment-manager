@@ -92,6 +92,7 @@ function recurringChange(row: typeof recurringPayments.$inferSelect): PullChange
       startDate: row.startDate,
       endDate: row.endDate,
       frequency: row.frequency,
+      schedule: row.schedule ?? { interval: 1 },
       isActive: row.isActive,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
@@ -621,6 +622,9 @@ export async function POST(request: Request) {
         const recordingMode = payload.recordingMode ?? (
           payload.amountType === "variable" ? "confirm" : existing?.recordingMode ?? "automatic"
         );
+        // Legacy clients omit schedule on rename/pause. Only carry it over
+        // for the same frequency, since weekdays and month days are exclusive.
+        const schedule = payload.schedule ?? (existing?.frequency === payload.frequency ? existing.schedule : null);
         const saved = await transaction
           .insert(recurringPayments)
           .values({
@@ -636,6 +640,7 @@ export async function POST(request: Request) {
             startDate: payload.startDate,
             endDate: payload.endDate,
             frequency: payload.frequency,
+            schedule,
             isActive: payload.isActive,
             createdAt: date(payload.createdAt),
             updatedAt: date(payload.updatedAt),
@@ -655,6 +660,7 @@ export async function POST(request: Request) {
               startDate: payload.startDate,
               endDate: payload.endDate,
               frequency: payload.frequency,
+              schedule,
               isActive: payload.isActive,
               updatedAt: date(payload.updatedAt),
               deletedAt: payload.deletedAt === null ? null : date(payload.deletedAt),
@@ -670,7 +676,7 @@ export async function POST(request: Request) {
             .limit(1);
           if (!current) throw new Error("recurring rule conflict row disappeared");
           staleChanges.push(recurringChange(current));
-        } else if (saved[0].groupId !== payload.groupId) {
+        } else if (saved[0].groupId !== payload.groupId || (payload.schedule === undefined && schedule !== null)) {
           staleChanges.push(recurringChange(saved[0]));
         }
       };

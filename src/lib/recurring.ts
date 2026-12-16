@@ -1,4 +1,4 @@
-import type { RecurringPayment } from "./types";
+import type { RecurringPayment, RecurringSchedule } from "./types";
 
 const DAY_MS = 86_400_000;
 const DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
@@ -73,61 +73,95 @@ export function defaultRecordingMode(amountType: RecurringPayment["amountType"])
   return amountType === "variable" ? "confirm" : "automatic";
 }
 
-function occurrenceAt(anchor: CivilDate, frequency: RecurringPayment["frequency"], index: number): string {
-  if (frequency === "weekly") {
-    return addCalendarDays(renderDate(anchor), 7 * index);
-  }
-  if (frequency === "monthly") {
-    const monthIndex = anchor.year * 12 + anchor.month - 1 + index;
-    const year = Math.floor(monthIndex / 12);
-    const month = (monthIndex % 12) + 1;
-    return renderDate({ year, month, day: Math.min(anchor.day, daysInMonth(year, month)) });
-  }
-  const year = anchor.year + index;
-  return renderDate({ year, month: anchor.month, day: Math.min(anchor.day, daysInMonth(year, anchor.month)) });
+type RuleDates = Pick<RecurringPayment, "startDate" | "endDate" | "frequency" | "schedule">;
+
+export function isRecurringFrequency(value: unknown): value is RecurringPayment["frequency"] {
+  return value === "daily" || value === "weekly" || value === "monthly" || value === "yearly";
 }
 
-function initialIndex(anchor: CivilDate, frequency: RecurringPayment["frequency"], cutoff: CivilDate) {
-  if (frequency === "weekly") return Math.max(0, Math.floor((dayIndex(cutoff) - dayIndex(anchor)) / 7) - 1);
-  if (frequency === "monthly") return Math.max(0, (cutoff.year - anchor.year) * 12 + cutoff.month - anchor.month - 1);
-  return Math.max(0, cutoff.year - anchor.year - 1);
+export function isRecurringSchedule(
+  frequency: RecurringPayment["frequency"], value: unknown,
+): value is RecurringSchedule | undefined {
+  if (value === undefined) return true;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  if (Object.keys(value).some((key) => !["interval", "weekdays", "monthDay"].includes(key))) return false;
+  const { interval, weekdays, monthDay } = value as Partial<RecurringSchedule>;
+  if (typeof interval !== "number" || !Number.isInteger(interval) || interval < 1 || interval > 9999) return false;
+  if (weekdays !== undefined) {
+    if (frequency !== "weekly" || !Array.isArray(weekdays) || !weekdays.length || weekdays.length > 7) return false;
+    if (new Set(weekdays).size !== weekdays.length || !weekdays.every((day) => Number.isInteger(day) && day >= 0 && day <= 6)) return false;
+  }
+  return monthDay === undefined || (frequency === "monthly" &&
+    (monthDay === "last" || (Number.isInteger(monthDay) && monthDay >= 1 && monthDay <= 31)));
+}
+
+function monthIndex(date: CivilDate) {
+  return date.year * 12 + date.month - 1;
 }
 
 /**
- * Scheduled Japan-local dates in an inclusive interval. Monthly/yearly dates
- * clamp to the *anchor* day, so 31st -> Feb 28/29 -> Mar 31 (no drift).
- * This does not inspect isActive: history can be explained after a rule stops.
+ * Jump to the period containing the cutoff, always counting from the original
+ * anchor. Using the same iterator for previews and catch-up avoids date drift.
  */
-export function occurrencesThrough(rule: Pick<RecurringPayment, "startDate" | "endDate" | "frequency">, startCutoffDate: string, throughDate: string): string[] {
-  const anchor = parseDate(rule.startDate);
-  const cutoff = parseDate(startCutoffDate);
-  parseDate(throughDate);
-  if (rule.endDate !== null) parseDate(rule.endDate);
-  if (throughDate < startCutoffDate || throughDate < rule.startDate) return [];
-  const end = rule.endDate && rule.endDate < throughDate ? rule.endDate : throughDate;
-  if (end < rule.startDate || end < startCutoffDate) return [];
-
-  const result: string[] = [];
-  const start = initialIndex(anchor, rule.frequency, cutoff);
-  for (let index = start; index < start + 50_000; index += 1) {
-    const date = occurrenceAt(anchor, rule.frequency, index);
-    if (date > end) break;
-    if (date >= startCutoffDate && date >= rule.startDate) result.push(date);
+function* scheduledDates(rule: RuleDates, cutoff: string, through: string): Generator<string> {
+  const { frequency, schedule } = rule;
+  if (!isRecurringFrequency(frequency) || !isRecurringSchedule(frequency, schedule)) {
+    throw new Error("Invalid recurring schedule");
   }
-  return result;
+  const anchor = parseDate(rule.startDate);
+  const lower = parseDate(cutoff);
+  const upper = parseDate(through);
+  const endDate = rule.endDate === null ? null : parseDate(rule.endDate);
+  const first = dayIndex(lower) < dayIndex(anchor) ? anchor : lower;
+  const last = endDate && dayIndex(endDate) < dayIndex(upper) ? endDate : upper;
+  const from = dayIndex(first);
+  const to = dayIndex(last);
+  if (from > to) return;
+  const interval = schedule?.interval ?? 1;
+
+  if (frequency === "daily" || frequency === "weekly") {
+    const start = dayIndex(anchor);
+    const weekly = frequency === "weekly";
+    const stride = interval * (weekly ? 7 : 1);
+    // Day zero (1970-01-01) was Thursday, three days after Monday.
+    const anchorOffset = weekly ? (start + 3) % 7 : 0;
+    const base = start - anchorOffset;
+    const offsets = schedule?.weekdays?.map((day) => (day + 6) % 7).sort((a, b) => a - b) ?? [anchorOffset];
+    const initial = base + Math.floor((from - base) / stride) * stride;
+    for (let period = initial; period <= to; period += stride) {
+      for (const offset of offsets) {
+        const day = period + offset;
+        if (day > to) return;
+        if (day >= from) yield new Date(day * DAY_MS).toISOString().slice(0, 10);
+      }
+    }
+    return;
+  }
+
+  const stride = interval * (frequency === "yearly" ? 12 : 1);
+  const base = monthIndex(anchor);
+  const initial = base + Math.floor((monthIndex(first) - base) / stride) * stride;
+  const target = schedule?.monthDay ?? anchor.day;
+  for (let index = initial; index <= monthIndex(last); index += stride) {
+    const year = Math.floor(index / 12);
+    const month = index % 12 + 1;
+    const end = daysInMonth(year, month);
+    const date = { year, month, day: target === "last" ? end : Math.min(target, end) };
+    const day = dayIndex(date);
+    if (day >= from && day <= to) yield renderDate(date);
+  }
 }
 
-/** Next due date strictly after `afterDate`, or null for inactive/ended rules. */
-export function nextOccurrenceDate(rule: RecurringPayment, afterDate: string): string | null {
-  if (!rule.isActive || rule.deletedAt) return null;
-  parseDate(afterDate);
-  const cutoff = addCalendarDays(afterDate, 1);
-  const anchor = parseDate(rule.startDate);
-  const start = initialIndex(anchor, rule.frequency, parseDate(cutoff));
-  for (let index = start; index < start + 4; index += 1) {
-    const date = occurrenceAt(anchor, rule.frequency, index);
-    if (date < cutoff || date < rule.startDate) continue;
-    return rule.endDate && date > rule.endDate ? null : date;
-  }
-  return null;
+/** Inclusive JST calendar dates. Historical enumeration also works for stopped rules. */
+export function occurrencesThrough(rule: RuleDates, startCutoffDate: string, throughDate: string): string[] {
+  return Array.from(scheduledDates(rule, startCutoffDate, throughDate));
+}
+
+/** Next date strictly after afterDate, or null for inactive or ended rules. */
+export function nextOccurrenceDate(
+  rule: RuleDates & Pick<RecurringPayment, "isActive" | "deletedAt">, afterDate: string,
+): string | null {
+  if (!rule.isActive || rule.deletedAt || afterDate === "9999-12-31") return null;
+  const next = scheduledDates(rule, addCalendarDays(afterDate, 1), "9999-12-31").next();
+  return next.done ? null : next.value;
 }

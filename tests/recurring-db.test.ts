@@ -86,6 +86,21 @@ describe("recurring IndexedDB / outbox / server pull", () => {
     expect((await listOutbox()).some((entry) => entry.entityId === payment.id)).toBe(false);
   });
 
+  it("preserves explicit intervals on older same-frequency edits and accepts an explicit reset", async () => {
+    const id = "pulled-interval";
+    const schedule = { interval: 2, monthDay: "last" as const };
+    const pull = async (payload: RecurringPayment) => applyRemoteChanges([
+      { type: "RECURRING_UPSERT", entityId: id, payload },
+    ], "opaque-cursor", await getSyncState());
+    await pull({ ...rule, id, schedule });
+    await pull({ ...rule, id, name: "改名", updatedAt: "2026-12-01T00:00:00.000Z" });
+    expect(await getRecurringPayment(id)).toMatchObject({ name: "改名", schedule });
+    await pull({ ...rule, id, schedule: { interval: 1 }, updatedAt: "2026-12-02T00:00:00.000Z" });
+    expect((await getRecurringPayment(id))?.schedule).toEqual({ interval: 1 });
+    await expect(saveRecurringPayment({ ...rule, id, schedule: { interval: 0 } })).rejects.toThrow("繰り返し");
+    expect((await listOutbox()).some((entry) => entry.entityId === id)).toBe(false);
+  });
+
   it("rejects a stale recurring-rule save from another tab", async () => {
     const base = { ...rule, id: "stale-recurring-rule", name: "初期", updatedAt: "2026-12-01T00:00:00.000Z" };
     await saveRecurringPayment(base);

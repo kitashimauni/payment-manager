@@ -52,9 +52,17 @@ export type Category = {
   deletedAt: string | null;
 };
 
-/** A rule for expected charges, independent of the resulting Payment ledger. */
 export type RecurringRecordingMode = "automatic" | "confirm";
 
+export type RecurringSchedule = {
+  interval: number;
+  /** Weekly only. Sunday = 0; weeks start on Monday. */
+  weekdays?: number[];
+  /** Monthly only. An absent day follows the start date. */
+  monthDay?: number | "last";
+};
+
+/** A rule for expected charges, independent of the resulting Payment ledger. */
 export type RecurringPayment = {
   id: string;
   name: string;
@@ -69,7 +77,9 @@ export type RecurringPayment = {
   /** Japan-local civil dates, YYYY-MM-DD, with no time-of-day conversion. */
   startDate: string;
   endDate: string | null;
-  frequency: "weekly" | "monthly" | "yearly";
+  frequency: "daily" | "weekly" | "monthly" | "yearly";
+  /** Legacy rules repeat every period on the original start date's weekday/day. */
+  schedule?: RecurringSchedule;
   isActive: boolean;
   createdAt: string;
   updatedAt: string;

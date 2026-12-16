@@ -1,6 +1,6 @@
-import type { OutboxOperationType } from "@/lib/types";
+import type { OutboxOperationType, RecurringPayment } from "@/lib/types";
 import { MAX_PRESET_ITEMS } from "@/lib/payment-preset";
-import { recurringOccurrenceSkipId } from "@/lib/recurring";
+import { isCivilDate, isRecurringFrequency, isRecurringSchedule, recurringOccurrenceSkipId } from "@/lib/recurring";
 
 const operationTypes = [
   "PAYMENT_UPSERT",
@@ -51,7 +51,8 @@ export type RecurrencePushPayload = TimestampPayload & {
   categoryId: string | null;
   startDate: string;
   endDate: string | null;
-  frequency: "weekly" | "monthly" | "yearly";
+  frequency: RecurringPayment["frequency"];
+  schedule?: RecurringPayment["schedule"];
   isActive: boolean;
 };
 
@@ -176,12 +177,8 @@ function isoDate(value: unknown, field: string): string {
 
 /** Calendar date without a time component, deliberately independent of UTC offset. */
 function calendarDate(value: unknown, field: string): string {
-  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    throw new PushValidationError(`${field} must be a YYYY-MM-DD calendar date`);
-  }
-  const parsed = new Date(`${value}T00:00:00.000Z`);
-  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) {
-    throw new PushValidationError(`${field} must be a valid calendar date`);
+  if (typeof value !== "string" || !isCivilDate(value)) {
+    throw new PushValidationError(`${field} must be a valid YYYY-MM-DD calendar date`);
   }
   return value;
 }
@@ -253,8 +250,11 @@ function recurrencePayload(value: unknown): RecurrencePushPayload {
   if (payload.amountType === "variable" && recordingMode === "automatic") {
     throw new PushValidationError("variable recurring rules require confirm recording");
   }
-  if (payload.frequency !== "weekly" && payload.frequency !== "monthly" && payload.frequency !== "yearly") {
-    throw new PushValidationError("payload.frequency must be weekly, monthly or yearly");
+  if (!isRecurringFrequency(payload.frequency)) {
+    throw new PushValidationError("payload.frequency must be daily, weekly, monthly or yearly");
+  }
+  if (!isRecurringSchedule(payload.frequency, payload.schedule)) {
+    throw new PushValidationError("payload.schedule must be valid for the selected frequency");
   }
   const amount = payload.amount === null ? null : positiveInteger(payload.amount, "payload.amount");
   if (payload.amountType === "fixed" && amount === null) {
@@ -278,6 +278,7 @@ function recurrencePayload(value: unknown): RecurrencePushPayload {
     startDate,
     endDate,
     frequency: payload.frequency,
+    ...(payload.schedule === undefined ? {} : { schedule: payload.schedule }),
     isActive: booleanValue(payload.isActive, "payload.isActive"),
   };
 }

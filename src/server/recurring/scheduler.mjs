@@ -89,7 +89,7 @@ export async function recordDueFixedPayments(sqlClient, clock = new Date(), onEv
       const rules = await transaction`
         SELECT r.id, r.user_id, r.name, r.amount, r.amount_type, r.recording_mode,
                r.payment_method_id, r.category_id, r.start_date::text AS start_date,
-               r.end_date::text AS end_date, r.frequency,
+               r.end_date::text AS end_date, r.frequency, r.schedule,
                CASE WHEN g.status = 'active' AND g.deleted_at IS NULL
                     THEN r.group_id ELSE NULL END AS group_id,
                m.id AS existing_method_id, m.deleted_at AS method_deleted_at
@@ -137,6 +137,7 @@ export async function recordDueFixedPayments(sqlClient, clock = new Date(), onEv
             startDate: row.start_date,
             endDate: row.end_date,
             frequency: row.frequency,
+            schedule: row.schedule ?? undefined,
           };
           occurrences = occurrencesThrough(rule, cutoff, today).map((date) => ({
             date,

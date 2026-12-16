@@ -214,9 +214,26 @@ describe("authenticated push payload validation", () => {
     expect(linked).toMatchObject({ payload: { recurringPaymentId: "rule-1", recurringOccurrenceDate: "2024-02-29" } });
 
     expect(() => parsePushRequest({ operations: [upsert({ ...rule, amount: null })] })).toThrow("payload.amount");
-    expect(() => parsePushRequest({ operations: [upsert({ ...rule, startDate: "2025-02-29" })] })).toThrow("payload.startDate");
+    for (const startDate of ["2025-02-29", "1969-12-31"]) {
+      expect(() => parsePushRequest({ operations: [upsert({ ...rule, startDate })] })).toThrow("payload.startDate");
+    }
     expect(() => parsePushRequest({ operations: [upsert({ ...rule, endDate: "2023-12-31" })] })).toThrow("payload.endDate");
-    expect(() => parsePushRequest({ operations: [upsert({ ...rule, frequency: "daily" })] })).toThrow("payload.frequency");
+    expect(() => parsePushRequest({ operations: [upsert({ ...rule, frequency: "hourly" })] })).toThrow("payload.frequency");
+    const parseSchedule = (frequency: string, schedule: unknown) =>
+      parsePushRequest({ operations: [upsert({ ...rule, frequency, schedule })] }).operations[0];
+    for (const [frequency, schedule] of [
+      ["daily", { interval: 3 }],
+      ["weekly", { interval: 2, weekdays: [1, 4] }],
+      ["monthly", { interval: 2, monthDay: "last" }],
+      ["yearly", { interval: 4 }],
+    ] as const) {
+      expect(parseSchedule(frequency, schedule)).toMatchObject({ payload: { frequency, schedule } });
+    }
+    for (const schedule of [null, {}, { interval: 0 }, { interval: 1.5 }, { interval: 10000 },
+      { interval: 1, weekdays: [] }, { interval: 1, weekdays: [4, 4] }, { interval: 1, weekdays: [7] }, { interval: 1, monthDay: 1 }]) {
+      expect(() => parseSchedule("weekly", schedule)).toThrow("payload.schedule");
+    }
+    expect(() => parseSchedule("monthly", { interval: 1, monthDay: 32 })).toThrow("payload.schedule");
     expect(() => parsePushRequest({ operations: [operation({ payload: { ...operation().payload, recurringPaymentId: "rule-1" } })] })).toThrow("recurrence fields");
     expect(() => parsePushRequest({ operations: [operation({ payload: { ...operation().payload, recurringPaymentId: "rule-1", recurringOccurrenceDate: "2024-02-30" } })] })).toThrow("payload.recurringOccurrenceDate");
     expect(parsePushRequest({ operations: [upsert({ ...rule, amountType: "variable", amount: null })] }).operations[0])

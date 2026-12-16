@@ -1,0 +1,78 @@
+import { expect, test } from "@playwright/test";
+
+test("settings previews multi-week schedules and saves month-end edits on a narrow screen", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.goto("/settings");
+  await page.getByRole("link", { name: "定期支払い" }).click();
+  await page.locator("#recurring-name").fill("E2E会費");
+  await page.locator("#recurring-amount").fill("500");
+  await page.locator("#recurring-payment-method").selectOption({ label: "現金" });
+  await page.locator("#recurring-start-date").fill("2099-03-03"); // Tuesday
+  const frequency = page.getByRole("combobox", { name: "周期", exact: true });
+  const interval = page.getByLabel("繰り返し間隔");
+  const preview = page.locator(".recurring-preview");
+  const monday = page.getByRole("button", { name: "月曜日" });
+  const thursday = page.getByRole("button", { name: "木曜日" });
+  await frequency.selectOption("weekly");
+  await interval.fill("0");
+  await expect(preview).toContainText("1〜9999");
+  await interval.fill("2");
+  await monday.click();
+  await expect(preview).toContainText("2099年3月16日");
+  await thursday.click();
+  await expect(preview).toContainText("2099年3月5日");
+  expect(await page.locator(".recurring-form").evaluate((form) => form.scrollWidth <= form.clientWidth)).toBe(true);
+  await page.getByRole("button", { name: "ルールを追加" }).click();
+
+  const rule = page.locator(".recurring-rule").filter({ hasText: "E2E会費" });
+  await expect(rule).toContainText("2週ごと（月・木曜）");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await page.reload();
+  await expect(rule).toContainText("2099年3月5日");
+  await rule.getByRole("button", { name: "編集" }).click();
+  await expect(interval).toHaveValue("2");
+  await expect(monday).toHaveAttribute("aria-pressed", "true");
+  await expect(thursday).toHaveAttribute("aria-pressed", "true");
+  await frequency.selectOption("monthly");
+  await page.getByLabel("月の予定日").selectOption("30");
+  await expect(preview).toContainText("2099年3月30日");
+  await page.getByLabel("月の予定日").selectOption("last");
+  await expect(preview).toContainText("2099年3月31日");
+  await page.getByRole("button", { name: "ルールを更新" }).click();
+  await expect(rule).toContainText("2か月ごと（月末）");
+  await page.reload();
+  await expect(rule).toContainText("2099年3月31日");
+  await rule.getByRole("button", { name: "編集" }).click();
+  await expect(page.getByLabel("月の予定日")).toHaveValue("last");
+});
+
+test("offline schedule edits recalculate pending dates without replaying recorded or skipped payments", async ({ page, context }) => {
+  const start = new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Tokyo" }).format(new Date(Date.now() - 4 * 86_400_000));
+  await page.goto("/recurring");
+  await page.locator("#recurring-name").fill("E2E隔日");
+  await page.locator("#recurring-amount").fill("200");
+  await page.locator("#recurring-payment-method").selectOption({ label: "現金" });
+  await page.locator("#recurring-recording-mode").selectOption("confirm");
+  await page.locator("#recurring-start-date").fill(start);
+  await page.locator("#recurring-frequency").selectOption("daily");
+  const interval = page.getByLabel("繰り返し間隔");
+  await interval.fill("2");
+  await context.setOffline(true);
+  await page.getByRole("button", { name: "ルールを追加" }).click();
+  const pending = page.getByRole("region", { name: "確認待ちの予定" }).locator(".recurring-occurrence");
+  await expect(pending).toHaveCount(3);
+  await pending.first().getByRole("button", { name: "記録する" }).click();
+  await expect(pending).toHaveCount(2);
+  await pending.last().getByRole("button", { name: "スキップ" }).click();
+  await expect(pending).toHaveCount(1);
+  const rule = page.locator(".recurring-rule").filter({ hasText: "E2E隔日" });
+  await rule.getByRole("button", { name: "編集" }).click();
+  await interval.fill("1");
+  await page.getByRole("button", { name: "ルールを更新" }).click();
+  await expect(pending).toHaveCount(3);
+  await context.setOffline(false);
+  await page.reload();
+  await expect(pending).toHaveCount(3);
+  await expect(page.getByRole("region", { name: "スキップ済み" }).locator(".recurring-occurrence")).toHaveCount(1);
+  await expect(page.locator(".recurring-recorded-row")).toHaveCount(1);
+});

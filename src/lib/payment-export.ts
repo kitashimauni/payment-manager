@@ -7,7 +7,7 @@ export type PaymentExportRecord = Payment & {
 };
 
 export type PaymentExportData = {
-  schemaVersion: 4;
+  schemaVersion: 5;
   exportedAt: string;
   payments: PaymentExportRecord[];
   groups: Group[];
@@ -52,7 +52,7 @@ export function buildPaymentExportData(
   recurringOccurrenceSkips: readonly RecurringOccurrenceSkip[] = [],
 ): PaymentExportData {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     exportedAt,
     payments: payments
       // Preserve deleted recurring-payment tombstones in the JSON backup.

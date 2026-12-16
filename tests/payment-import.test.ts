@@ -102,7 +102,7 @@ function payment(id: string, overrides: Partial<Payment> = {}): Payment {
 
 function backup(overrides: Partial<PaymentExportData> = {}): PaymentExportData {
   return {
-    schemaVersion: 4,
+    schemaVersion: 5,
     exportedAt: "2026-09-09T15:00:00.000Z",
     payments: [{ ...payment("import-payment"), groupName: group.name, paymentMethodName: paymentMethod.name, categoryName: category.name }],
     groups: [group],
@@ -144,7 +144,7 @@ describe("payment backup import", () => {
     const legacyGroupsParsed = parsePaymentBackup({ ...backup(), groups: legacyGroups });
     expect(legacyGroupsParsed.ok && legacyGroupsParsed.data.groups[0].statusUpdatedAt).toBe(group.updatedAt);
 
-    expect(parsePaymentBackup({ ...backup(), schemaVersion: 5 }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...backup(), schemaVersion: 6 }).ok).toBe(false);
     expect(parsePaymentBackup({ ...backup(), payments: [{ ...backup().payments[0], amount: 1e3 }] }).ok).toBe(true);
     expect(parsePaymentBackup({ ...backup(), payments: [{ ...backup().payments[0], amount: "1280" }] }).ok).toBe(false);
     expect(parsePaymentBackup({ ...backup(), payments: [{ ...backup().payments[0], groupId: "missing-group" }] }).ok).toBe(false);
@@ -157,7 +157,7 @@ describe("payment backup import", () => {
     expect(parsePaymentBackup({ ...backup(), payments: [{ ...backup().payments[0], isSecret: "true" }] }).ok).toBe(false);
   });
 
-  it("migrates a complete schemaVersion 1 backup without categories to uncategorized schemaVersion 4", () => {
+  it("migrates a complete schemaVersion 1 backup without categories to uncategorized schemaVersion 5", () => {
     const old = backup();
     const { categories: _oldCategories, ...withoutCategories } = old;
     const { categoryId: _categoryId, categoryName: _categoryName, ...oldPayment } = old.payments[0];
@@ -165,7 +165,7 @@ describe("payment backup import", () => {
 
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) throw new Error(parsed.error);
-    expect(parsed.data).toMatchObject({ schemaVersion: 4, categories: [], recurringPayments: [], payments: [{ categoryId: null, categoryName: null, recurringPaymentId: null, recurringOccurrenceDate: null }] });
+    expect(parsed.data).toMatchObject({ schemaVersion: 5, categories: [], recurringPayments: [], payments: [{ categoryId: null, categoryName: null, recurringPaymentId: null, recurringOccurrenceDate: null }] });
   });
 
   it("keeps an archived category in a schemaVersion 2 snapshot and rejects malformed category fields", () => {
@@ -185,7 +185,7 @@ describe("payment backup import", () => {
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) throw new Error(parsed.error);
     expect(parsed.data).toMatchObject({
-      schemaVersion: 4,
+      schemaVersion: 5,
       recurringPayments: [],
       payments: [{ recurringPaymentId: null, recurringOccurrenceDate: null }],
     });
@@ -196,7 +196,22 @@ describe("payment backup import", () => {
     const parsed = parsePaymentBackup({ ...previous, schemaVersion: 3 });
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) throw new Error(parsed.error);
-    expect(parsed.data).toMatchObject({ schemaVersion: 4, paymentPresets: [] });
+    expect(parsed.data).toMatchObject({ schemaVersion: 5, paymentPresets: [] });
+  });
+
+  it("round-trips schedules and skips without changing legacy anchors", () => {
+    const rules: RecurringPayment[] = [
+      { ...recurring, schedule: { interval: 2, monthDay: "last" } },
+      { ...recurring, id: "week", frequency: "weekly", schedule: { interval: 2, weekdays: [1, 4] } },
+      { ...recurring, id: "day", frequency: "daily", schedule: { interval: 3 } },
+    ];
+    const snapshot = buildPaymentExportData([], [group], [paymentMethod], null, timestamp, [category], rules, [], [recurringSkip]);
+    const json = JSON.parse(serializePaymentExportJson(snapshot));
+    expect(parsePaymentBackup(json)).toEqual({ ok: true, data: snapshot });
+    const { recurringOccurrenceSkips: _skips, ...missingSkips } = json;
+    expect(parsePaymentBackup(missingSkips).ok).toBe(false);
+    const old = { ...snapshot, schemaVersion: 4, recurringPayments: [recurring] };
+    expect(parsePaymentBackup(old)).toEqual({ ok: true, data: { ...old, schemaVersion: 5 } });
   });
 
   it("validates recurring rules, references and unique occurrence identities", () => {
@@ -213,7 +228,9 @@ describe("payment backup import", () => {
     expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, amount: null }] }).ok).toBe(false);
     expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, amountType: "variable", amount: null, recordingMode: "confirm" }] }).ok).toBe(true);
     expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, amountType: "variable", amount: null, recordingMode: "automatic" }] }).ok).toBe(false);
-    expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, frequency: "daily" }] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, frequency: "hourly" }] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, schedule: { interval: 0 } }] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, schedule: { interval: 1, weekdays: [4] } }] }).ok).toBe(false);
     expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, paymentMethodId: "unknown-method" }] }).ok).toBe(false);
     expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, groupId: "unknown-group" }] }).ok).toBe(false);
     expect(parsePaymentBackup({ ...valid, recurringPayments: [{ ...recurring, categoryId: "unknown-category" }] }).ok).toBe(false);
@@ -231,7 +248,7 @@ describe("payment backup import", () => {
     expect(parsed).toEqual({
       ok: true,
       data: expect.objectContaining({
-        schemaVersion: 4,
+        schemaVersion: 5,
         categories: [],
         recurringPayments: [],
         payments: [expect.objectContaining({ categoryId: null, categoryName: null, recurringPaymentId: null, recurringOccurrenceDate: null })],
@@ -474,7 +491,7 @@ describe("payment backup import", () => {
     expect(parsePaymentBackup({ ...data, recurringOccurrenceSkips: [{ ...recurringSkip, id: "wrong" }] }).ok).toBe(false);
     expect(parsePaymentBackup({ ...data, recurringOccurrenceSkips: [{ ...recurringSkip, occurrenceDate: "2026-02-01" }] }).ok).toBe(false);
     const { recurringOccurrenceSkips: _skips, ...legacyV4 } = data;
-    expect(parsePaymentBackup(legacyV4)).toMatchObject({ ok: true, data: { recurringOccurrenceSkips: [] } });
+    expect(parsePaymentBackup({ ...legacyV4, schemaVersion: 4 })).toMatchObject({ ok: true, data: { recurringOccurrenceSkips: [] } });
 
     const recordedPayment = {
       ...payment("recurring:import-recurring-rent:2026-01-31"),
@@ -523,9 +540,9 @@ describe("payment backup import", () => {
     expect((await listOutbox()).some((entry) => entry.type === "PRESET_UPSERT" && entry.entityId === preset.id)).toBe(true);
 
     const brokenItem = { ...preset, items: [{ ...preset.items[0], paymentMethodId: "missing-preset-method" }] };
-    expect(parsePaymentBackup({ ...data, schemaVersion: 4, paymentPresets: [brokenItem] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...data, schemaVersion: 5, paymentPresets: [brokenItem] }).ok).toBe(false);
     const duplicateItems = { ...preset, items: [preset.items[0], { ...preset.items[1], id: preset.items[0].id }] };
-    expect(parsePaymentBackup({ ...data, schemaVersion: 4, paymentPresets: [duplicateItems] }).ok).toBe(false);
+    expect(parsePaymentBackup({ ...data, schemaVersion: 5, paymentPresets: [duplicateItems] }).ok).toBe(false);
   });
 
   it("merges imported preset content without reviving an archive", async () => {
@@ -569,6 +586,19 @@ describe("payment backup import", () => {
     expect(await getPaymentPreset(base.id)).toMatchObject({
       name: "古いアーカイブ", isActive: true, statusUpdatedAt: "2026-09-09T12:30:00.000Z",
     });
+  });
+
+  it("keeps the current schedule on a newer legacy rename, including in the outbox", async () => {
+    const rule = { ...recurring, id: "import-renamed-rule", schedule: { interval: 3, monthDay: 30 } };
+    await importPaymentBackup(backup({ recurringPayments: [rule], payments: [] }));
+    const renamed = { ...recurring, id: rule.id, updatedAt: "2028-01-01T00:00:00.000Z", name: "改名" };
+    const old = parsePaymentBackup({ ...backup({ recurringPayments: [renamed], payments: [] }), schemaVersion: 4 });
+    if (!old.ok) throw new Error(old.error);
+    await importPaymentBackup(old.data);
+    expect(await getRecurringPayment(rule.id)).toEqual({ ...renamed, schedule: rule.schedule });
+    expect(await listOutbox()).toContainEqual(expect.objectContaining({
+      entityId: rule.id, type: "RECURRING_UPSERT", payload: { ...renamed, schedule: rule.schedule },
+    }));
   });
 
   it("imports archived rules and deleted recurring-payment tombstones", async () => {

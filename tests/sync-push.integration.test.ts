@@ -650,6 +650,34 @@ integrationDescribe("authenticated sync push", () => {
     expect(rows).toEqual([]);
   });
 
+  it("returns the winning schedule on stale push and keeps it through legacy edits", async () => {
+    const method = { id: "card", name: "カード", sortOrder: 0, isActive: true, createdAt: timestamp, updatedAt: timestamp, deletedAt: null };
+    const rule = {
+      id: "rule", name: "月会費", amount: 500, amountType: "fixed", recordingMode: "confirm",
+      paymentMethodId: method.id, groupId: null, categoryId: null,
+      startDate: "2026-09-01", endDate: null, frequency: "monthly", isActive: true,
+      createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    };
+    const first = { ...rule, schedule: { interval: 1, monthDay: 30 } };
+    const schedule = { interval: 2, monthDay: "last" };
+    const upsert = (id: string, payload: unknown) => ({ id, type: "RECURRING_UPSERT", entityId: rule.id, createdAt: timestamp, payload });
+    expect((await post(request([
+      { id: "method", type: "PAYMENT_METHOD_UPSERT", entityId: method.id, createdAt: timestamp, payload: method },
+      upsert("create", first),
+    ]))).status).toBe(200);
+    const { nextCursor } = await (await pull(pullRequest())).json();
+    const edit = upsert("edit", { ...rule, schedule, updatedAt: "2026-09-06T00:01:00.000Z" });
+    expect((await post(request([edit]))).status).toBe(200);
+    const expected = { changes: [{ type: "RECURRING_UPSERT", payload: { schedule } }] };
+    expect(await (await pull(pullRequest(nextCursor))).json()).toMatchObject(expected);
+    expect(await (await post(request([upsert("offline", first)]))).json()).toMatchObject(expected);
+    const rename = upsert("rename", { ...rule, name: "改名", updatedAt: "2026-09-06T00:02:00.000Z" });
+    expect(await (await post(request([rename]))).json()).toMatchObject(expected);
+    const [stored] = await database.select().from(tables.recurringPayments)
+      .where(and(eq(tables.recurringPayments.userId, userId), eq(tables.recurringPayments.id, rule.id)));
+    expect(stored).toMatchObject({ name: "改名", schedule });
+  });
+
   it("syncs recurring occurrence skips and lets a recorded Payment win", async () => {
     const method = { id: "skip-method", name: "通勤カード", sortOrder: 0, isActive: true, createdAt: timestamp, updatedAt: timestamp, deletedAt: null };
     const rule = {
@@ -802,6 +830,7 @@ integrationDescribe("authenticated sync push", () => {
       startDate: "2026-09-08",
       endDate: null,
       frequency: "weekly",
+      schedule: { interval: 2, weekdays: [2, 4] },
       isActive: true,
       createdAt: "2026-09-08T01:00:00.000Z",
       updatedAt: "2026-09-08T01:00:00.000Z",
@@ -1445,7 +1474,7 @@ integrationDescribe("authenticated sync push", () => {
     expect(pulled.status).toBe(200);
     expect(body.changes).toContainEqual(expect.objectContaining({
       type: "RECURRING_UPSERT", entityId: rule.id,
-      payload: expect.objectContaining({ name: rule.name, startDate: rule.startDate }),
+      payload: expect.objectContaining({ name: rule.name, startDate: rule.startDate, schedule: { interval: 1 } }),
     }));
     expect(body.changes).toContainEqual(expect.objectContaining({
       type: "PAYMENT_UPSERT", entityId: linkedPayment.id,

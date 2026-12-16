@@ -17,6 +17,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
+import type { RecurringSchedule } from "../../lib/types";
 
 const timestampColumns = {
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
@@ -31,7 +32,7 @@ function syncVersionColumn() {
 }
 
 export const groupStatus = pgEnum("group_status", ["active", "archived"]);
-export const recurringFrequency = pgEnum("recurring_frequency", ["weekly", "monthly", "yearly"]);
+export const recurringFrequency = pgEnum("recurring_frequency", ["weekly", "monthly", "yearly", "daily"]);
 export const recurringAmountType = pgEnum("recurring_amount_type", ["fixed", "variable"]);
 export const recurringRecordingMode = pgEnum("recurring_recording_mode", ["automatic", "confirm"]);
 
@@ -211,6 +212,8 @@ export const recurringPayments = pgTable(
     startDate: date("start_date", { mode: "string" }).notNull(),
     endDate: date("end_date", { mode: "string" }),
     frequency: recurringFrequency("frequency").notNull(),
+    // NULL keeps existing rules anchored to startDate with interval 1.
+    schedule: jsonb("schedule").$type<RecurringSchedule>(),
     isActive: boolean("is_active").notNull().default(true),
     ...timestampColumns,
     syncVersion: syncVersionColumn(),
@@ -243,6 +246,12 @@ export const recurringPayments = pgTable(
     check("recurring_payments_name_not_blank", sql`length(btrim(${table.name})) > 0`),
     check("recurring_payments_amount_valid", sql`(${table.amountType} = 'fixed' AND ${table.amount} > 0) OR (${table.amountType} = 'variable' AND (${table.amount} IS NULL OR ${table.amount} > 0))`),
     check("recurring_payments_recording_mode_valid", sql`${table.amountType} = 'fixed' OR ${table.recordingMode} = 'confirm'`),
+    check("recurring_payments_schedule_interval_valid", sql`${table.schedule} IS NULL OR (
+      jsonb_typeof(${table.schedule}) = 'object'
+      AND ${table.schedule} ? 'interval'
+      AND jsonb_typeof(${table.schedule}->'interval') = 'number'
+      AND ${table.schedule}->>'interval' ~ '^[1-9][0-9]{0,3}$'
+    )`),
     check("recurring_payments_date_range_valid", sql`${table.endDate} IS NULL OR ${table.endDate} >= ${table.startDate}`),
   ],
 );

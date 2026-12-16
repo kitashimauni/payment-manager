@@ -1,4 +1,4 @@
-const RUNTIME_CACHE = "payment-log-runtime-v4";
+const RUNTIME_CACHE = "payment-log-runtime-v5";
 const warmingRoutes = new Map<string, Promise<void>>();
 
 export const PWA_SHELL_ROUTES = [
