@@ -3,6 +3,7 @@ import { IDBFactory } from "fake-indexeddb";
 import postgres from "postgres";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Category, Group, Payment, PaymentMethod, PaymentPreset, RecurringPayment, UserSettings } from "../src/lib/types";
+import { parseSyncPullResponse } from "../src/lib/sync";
 
 const testDatabaseUrl = process.env.SYNC_TEST_DATABASE_URL;
 const { authMock } = vi.hoisted(() => ({ authMock: vi.fn() }));
@@ -754,6 +755,194 @@ integrationDescribe("authenticated sync push", () => {
     const [afterLegacyUpdate] = await database.select().from(tables.recurringPayments)
       .where(and(eq(tables.recurringPayments.userId, userId), eq(tables.recurringPayments.id, rule.id)));
     expect(afterLegacyUpdate).toMatchObject({ name: "通勤（旧端末）", recordingMode: "confirm" });
+  });
+
+  function mockSyncTransport() {
+    return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = new URL(
+        typeof input === "string" ? input : input instanceof Request ? input.url : input.toString(),
+        "http://localhost",
+      );
+      const request = new Request(url, init);
+      if (url.pathname === "/api/sync/push") return post(request);
+      if (url.pathname === "/api/sync/pull") return pull(request);
+      throw new Error(`unexpected sync URL: ${url.pathname}`);
+    });
+  }
+
+  it("adopts the server's edited defaults and custom methods on a later device's first sync", async () => {
+    const fetchMock = mockSyncTransport();
+    try {
+      vi.setSystemTime(new Date("2026-09-08T00:00:00.000Z"));
+      const deviceA = await loadClient(new IDBFactory());
+      await deviceA.seedDefaultData();
+      await deviceA.confirmSyncMigration(userId);
+      await deviceA.renamePaymentMethod("default-method-0", "財布");
+      await deviceA.movePaymentMethod("default-method-4", -1);
+      await deviceA.setPaymentMethodActive("default-method-1", false);
+      const deleted = (await deviceA.getPaymentMethod("default-method-5"))!;
+      const deletedAt = "2026-09-08T00:01:00.000Z";
+      await deviceA.savePaymentMethod({
+        ...deleted, isActive: false, updatedAt: deletedAt, deletedAt,
+      });
+      const added = await deviceA.addPaymentMethod("交通系カード");
+      expect(await deviceA.trySync(userId)).toBe("synced");
+      expect(await deviceA.listOutbox()).toEqual([]);
+
+      // Only edited methods have been pushed; the untouched PayPay default
+      // remains local and must not disappear from a new device.
+      const synchronized = await deviceA.listPaymentMethods(true);
+      const stored = await database.select().from(tables.paymentMethods)
+        .where(eq(tables.paymentMethods.userId, userId));
+      expect(stored.map((row) => row.id).sort()).toEqual([
+        "default-method-0", "default-method-1", "default-method-3",
+        "default-method-4", "default-method-5", added.id,
+      ].sort());
+
+      vi.setSystemTime(new Date("2026-09-09T00:00:00.000Z"));
+      const deviceB = await loadClient(new IDBFactory());
+      await deviceB.seedDefaultData();
+      expect(await deviceB.getPaymentMethod("default-method-0")).toMatchObject({
+        name: "現金", sortOrder: 0, isActive: true, deletedAt: null,
+      });
+      expect(await deviceB.listOutbox()).toEqual([]);
+      await deviceB.confirmSyncMigration(userId);
+      expect(await deviceB.trySync(userId)).toBe("synced");
+
+      // Use the actual server rows' versions, not simply visible labels.
+      for (const row of stored) {
+        expect(await deviceB.getPaymentMethod(row.id)).toMatchObject({
+          id: row.id, name: row.name, sortOrder: row.sortOrder, isActive: row.isActive,
+          createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
+          deletedAt: row.deletedAt?.toISOString() ?? null,
+        });
+      }
+      expect(await deviceB.getPaymentMethod("default-method-2")).toMatchObject({
+        name: "PayPay", sortOrder: 2, isActive: true, deletedAt: null,
+      });
+      expect((await deviceB.listPaymentMethods()).map((method) => method.id))
+        .toEqual(synchronized.filter((method) => method.isActive && !method.deletedAt).map((method) => method.id));
+      expect(await deviceB.listOutbox()).toEqual([]);
+      const bSnapshot = await deviceB.listPaymentMethods(true);
+      const cursor = (await deviceB.getSyncState()).cursor;
+      expect(cursor).not.toBeNull();
+
+      // Re-seeding after a page revisit and repeated bidirectional sync must
+      // neither reintroduce the defaults nor create method updates.
+      await deviceB.seedDefaultData();
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      expect(await deviceA.trySync(userId)).toBe("synced");
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      expect(await deviceB.listPaymentMethods(true)).toEqual(bSnapshot);
+      expect((await deviceB.getSyncState()).cursor).toBe(cursor);
+      expect(await deviceB.listOutbox()).toEqual([]);
+    } finally {
+      fetchMock.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves a real offline default-method edit made before the first pull and converges after push", async () => {
+    const fetchMock = mockSyncTransport();
+    try {
+      vi.setSystemTime(new Date("2026-09-08T00:00:00.000Z"));
+      const deviceA = await loadClient(new IDBFactory());
+      await deviceA.seedDefaultData();
+      await deviceA.confirmSyncMigration(userId);
+      await deviceA.renamePaymentMethod("default-method-0", "端末Aの現金");
+      await deviceA.renamePaymentMethod("default-method-3", "端末Aのカード");
+      expect(await deviceA.trySync(userId)).toBe("synced");
+
+      vi.setSystemTime(new Date("2026-09-09T00:00:00.000Z"));
+      const deviceB = await loadClient(new IDBFactory());
+      await deviceB.seedDefaultData();
+      const localEdit = await deviceB.renamePaymentMethod("default-method-0", "端末Bで編集");
+      const waitingOutbox = await deviceB.listOutbox();
+      expect(waitingOutbox).toEqual([expect.objectContaining({
+        type: "PAYMENT_METHOD_UPSERT", entityId: localEdit.id,
+        payload: expect.objectContaining({ name: localEdit.name, updatedAt: localEdit.updatedAt }),
+      })]);
+
+      // Exercise remote apply while an unsent local edit is still in the outbox,
+      // using the real initial server response from the other device.
+      const state = await deviceB.confirmSyncMigration(userId);
+      const response = await pull(pullRequest());
+      expect(response.status).toBe(200);
+      const firstPull = parseSyncPullResponse(await response.json());
+      expect(firstPull.hasMore).toBe(false);
+      await deviceB.applyRemoteChanges(firstPull.changes, firstPull.nextCursor, state);
+
+      expect(await deviceB.getPaymentMethod("default-method-0")).toMatchObject({
+        name: localEdit.name, updatedAt: localEdit.updatedAt,
+      });
+      expect(await deviceB.listOutbox()).toEqual(waitingOutbox);
+      expect(await deviceB.getPaymentMethod("default-method-3")).toMatchObject({ name: "端末Aのカード" });
+
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      expect(await deviceA.trySync(userId)).toBe("synced");
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      const [serverMethod] = await database.select().from(tables.paymentMethods)
+        .where(and(eq(tables.paymentMethods.userId, userId), eq(tables.paymentMethods.id, localEdit.id)));
+      expect(serverMethod).toMatchObject({ name: localEdit.name, updatedAt: new Date(localEdit.updatedAt) });
+      for (const device of [deviceA, deviceB]) {
+        expect(await device.getPaymentMethod(localEdit.id)).toMatchObject({
+          name: localEdit.name, updatedAt: localEdit.updatedAt,
+        });
+        expect(await device.listOutbox()).toEqual([]);
+      }
+    } finally {
+      fetchMock.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not let a later server-created default overwrite an earlier real offline method edit", async () => {
+    const fetchMock = mockSyncTransport();
+    try {
+      vi.setSystemTime(new Date("2026-09-08T00:00:00.000Z"));
+      const deviceB = await loadClient(new IDBFactory());
+      await deviceB.seedDefaultData();
+      const offlineEdit = await deviceB.renamePaymentMethod("default-method-0", "先にオフラインで改名");
+      expect(await deviceB.listOutbox()).toEqual([expect.objectContaining({
+        type: "PAYMENT_METHOD_UPSERT", entityId: offlineEdit.id,
+      })]);
+
+      // An unrelated payment on A first causes the server to create the
+      // default method on demand, after B's legitimate offline edit.
+      vi.setSystemTime(new Date("2026-09-09T00:00:00.000Z"));
+      const deviceA = await loadClient(new IDBFactory());
+      await deviceA.seedDefaultData();
+      await deviceA.confirmSyncMigration(userId);
+      const paidAt = new Date().toISOString();
+      const payment: Payment = {
+        id: "payment-using-default", amount: 1200, title: "先に同期する支払い",
+        paymentMethodId: offlineEdit.id, groupId: null, categoryId: null, isSecret: false,
+        paidAt, createdAt: paidAt, updatedAt: paidAt, deletedAt: null,
+      };
+      await deviceA.savePayment(payment);
+      expect(await deviceA.trySync(userId)).toBe("synced");
+      const [serverDefault] = await database.select().from(tables.paymentMethods)
+        .where(and(eq(tables.paymentMethods.userId, userId), eq(tables.paymentMethods.id, offlineEdit.id)));
+      expect(serverDefault).toMatchObject({ name: "現金", sortOrder: 0, isActive: true });
+
+      await deviceB.confirmSyncMigration(userId);
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      expect(await deviceA.trySync(userId)).toBe("synced");
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      const [serverMethod] = await database.select().from(tables.paymentMethods)
+        .where(and(eq(tables.paymentMethods.userId, userId), eq(tables.paymentMethods.id, offlineEdit.id)));
+      expect(serverMethod).toMatchObject({ name: offlineEdit.name, updatedAt: new Date(offlineEdit.updatedAt) });
+      for (const device of [deviceA, deviceB]) {
+        expect(await device.getPaymentMethod(offlineEdit.id)).toMatchObject({
+          name: offlineEdit.name, updatedAt: offlineEdit.updatedAt,
+        });
+        expect(await device.getPayment(payment.id)).toMatchObject({ paymentMethodId: offlineEdit.id, amount: 1200 });
+        expect(await device.listOutbox()).toEqual([]);
+      }
+    } finally {
+      fetchMock.mockRestore();
+      vi.useRealTimers();
+    }
   });
 
   it("converges two independent IndexedDB clients through create, update, and delete conflicts", async () => {
