@@ -2,6 +2,7 @@ import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PaymentMethod, SyncChange } from "../src/lib/types";
 import { defaultPaymentMethods } from "../src/lib/default-payment-methods";
+import { buildPaymentExportData } from "../src/lib/payment-export";
 
 type Client = typeof import("../src/lib/db");
 const earlier = "2026-01-01T00:00:00.000Z";
@@ -106,12 +107,8 @@ describe("default payment method provenance", () => {
     // authoritative, so provenance must be cleared rather than inferred by fields.
     ["explicit save", async (db: Client) => { await db.savePaymentMethod((await db.getPaymentMethod(id))!); }],
     ["import", async (db: Client) => {
-      await db.importPaymentBackup({
-        schemaVersion: 4, exportedAt: later, payments: [], groups: [], categories: [],
-        recurringPayments: [], recurringOccurrenceSkips: [], paymentPresets: [],
-        paymentMethods: [remoteMethod({ name: "バックアップから復元", updatedAt: "2026-01-04T00:00:00.000Z" })],
-        settings: null,
-      });
+      const method = remoteMethod({ name: "バックアップから復元", updatedAt: "2026-01-04T00:00:00.000Z" });
+      await db.importPaymentBackup(buildPaymentExportData([], [], [method], null, later, []));
     }],
   ] as const)("preserves real local %s before and after acknowledgement", async (_name, edit) => {
     await client.seedDefaultData();
