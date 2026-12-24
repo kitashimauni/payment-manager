@@ -37,6 +37,7 @@ export type PaymentPushPayload = TimestampPayload & {
   /** Older clients omit recurrence fields entirely; never clear on updates. */
   recurringPaymentId?: string | null;
   recurringOccurrenceDate?: string | null;
+  presetItemOrder?: number | null;
   paidAt: string;
 };
 
@@ -215,6 +216,12 @@ function timestampPayload(value: unknown, field: string): TimestampPayload {
 
 function paymentPayload(value: unknown): PaymentPushPayload {
   const payload = record(value, "payload");
+  const presetItemOrder = payload.presetItemOrder == null
+    ? payload.presetItemOrder
+    : integer(payload.presetItemOrder, "payload.presetItemOrder");
+  if (presetItemOrder != null && (presetItemOrder < 0 || presetItemOrder >= MAX_PRESET_ITEMS)) {
+    throw new PushValidationError(`payload.presetItemOrder must be between 0 and ${MAX_PRESET_ITEMS - 1}`);
+  }
   const hasRule = payload.recurringPaymentId !== undefined;
   const hasOccurrence = payload.recurringOccurrenceDate !== undefined;
   if (hasRule !== hasOccurrence ||
@@ -234,6 +241,7 @@ function paymentPayload(value: unknown): PaymentPushPayload {
       recurringPaymentId: nullableString(payload.recurringPaymentId, "payload.recurringPaymentId"),
       recurringOccurrenceDate: payload.recurringOccurrenceDate === null ? null : calendarDate(payload.recurringOccurrenceDate, "payload.recurringOccurrenceDate"),
     } : {}),
+    ...(presetItemOrder === undefined ? {} : { presetItemOrder }),
     paidAt: isoDate(payload.paidAt, "payload.paidAt"),
   };
 }

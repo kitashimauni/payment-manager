@@ -1,3 +1,6 @@
+import { comparePayments } from "../src/lib/payment";
+import { buildPaymentExportData } from "../src/lib/payment-export";
+import { parsePaymentBackup } from "../src/lib/payment-import";
 import { describe, expect, it } from "vitest";
 import { buildPresetPayments, presetExecutionError, presetPaymentId, resolvePresetItems } from "../src/lib/payment-preset";
 import type { Category, Group, PaymentMethod, PaymentPreset } from "../src/lib/types";
@@ -76,4 +79,14 @@ describe("payment preset execution", () => {
     }), { paymentMethods: methods, groups, categories }, { out: { included: false } });
     expect(presetExecutionError(excluded)).toBe("登録する明細を1件以上選んでください。");
   });
+});
+
+it("restores preset order after JSON backup and rejects invalid positions", () => {
+  const items = resolvePresetItems(preset(), { paymentMethods: methods, groups, categories });
+  const payments = buildPresetPayments({ items, executionId: "run", paidAt: timestamp, timestamp });
+  const backup = buildPaymentExportData(payments, groups, methods, null, timestamp, categories);
+  const restored = parsePaymentBackup(JSON.parse(JSON.stringify(backup)));
+  if (!restored.ok) throw new Error(restored.error);
+  expect([...restored.data.payments].reverse().sort(comparePayments).map(item => item.presetItemOrder)).toEqual([0, 1]);
+  expect(parsePaymentBackup({ ...backup, payments: [{ ...payments[0], presetItemOrder: 30 }] }).ok).toBe(false);
 });

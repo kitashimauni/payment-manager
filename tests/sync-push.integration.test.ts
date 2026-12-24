@@ -3,6 +3,7 @@ import { IDBFactory } from "fake-indexeddb";
 import postgres from "postgres";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Category, Group, Payment, PaymentMethod, PaymentPreset, RecurringPayment, UserSettings } from "../src/lib/types";
+import { resolvePresetItems } from "../src/lib/payment-preset";
 import { parseSyncPullResponse } from "../src/lib/sync";
 
 const testDatabaseUrl = process.env.SYNC_TEST_DATABASE_URL;
@@ -770,6 +771,72 @@ integrationDescribe("authenticated sync push", () => {
     });
   }
 
+  it("keeps the original preset line order through retries, sync, edits and reloads", async () => {
+    const fetchMock = mockSyncTransport();
+    try {
+      const deviceA = await loadClient(new IDBFactory());
+      await deviceA.seedDefaultData();
+      await deviceA.confirmSyncMigration(userId);
+      const preset = await deviceA.savePaymentPreset({
+        id: "ordered-run", name: "通勤", isActive: true, deletedAt: null,
+        createdAt: timestamp, updatedAt: timestamp, statusUpdatedAt: timestamp,
+        // Lexical ID order is deliberately the reverse of the preset order.
+        items: ["z", "a"].map((id, index) => ({
+          id, title: index === 0 ? "往路" : "復路", amount: 210,
+          paymentMethodId: "default-method-0", categoryId: null, groupId: null, isSecret: false,
+        })),
+      });
+      const paidAt = "2026-09-05T03:34:00.000Z";
+      const run = {
+        preset, executionId: "order-retry", timestamp, paidAt,
+        items: resolvePresetItems(preset, {
+          paymentMethods: await deviceA.listPaymentMethods(), groups: [], categories: [],
+        }),
+      };
+      const recorded = await deviceA.executePaymentPreset(run);
+      const later = "2026-09-07T00:00:00.000Z";
+      expect(await deviceA.executePaymentPreset({ ...run, paidAt: later, timestamp: later })).toEqual(recorded);
+      expect(recorded).toMatchObject([
+        { title: "往路", presetItemOrder: 0, paidAt, createdAt: timestamp },
+        { title: "復路", presetItemOrder: 1, paidAt, createdAt: timestamp },
+      ]);
+      expect(await deviceA.trySync(userId)).toBe("synced");
+
+      const storageB = new IDBFactory();
+      const deviceB = await loadClient(storageB);
+      await deviceB.seedDefaultData();
+      await deviceB.confirmSyncMigration(userId);
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      const expected = recorded.map(({ id, presetItemOrder }) => ({ id, paidAt, createdAt: timestamp, presetItemOrder }));
+      expect(await deviceB.listPayments()).toMatchObject(expected);
+      await deviceB.savePaymentPreset({ ...preset, items: [...preset.items].reverse() });
+      await deviceB.savePayment({ ...(await deviceB.listPayments())[0], amount: 400, updatedAt: later });
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      expect(await deviceA.trySync(userId)).toBe("synced");
+      expect(await deviceA.listPayments()).toMatchObject(expected);
+      expect((await deviceA.listPayments())[0].amount).toBe(400);
+      const reloaded = await loadClient(storageB);
+      expect(await reloaded.listPayments()).toMatchObject(expected);
+
+      // A legacy client may edit the payment without knowing its line order.
+      const { presetItemOrder: _order, ...legacy } = recorded[0];
+      const updatedAt = "2026-09-08T00:00:00.000Z";
+      const response = await post(request([{
+        id: "legacy-preset-edit", type: "PAYMENT_UPSERT", entityId: legacy.id, createdAt: updatedAt,
+        payload: { ...legacy, amount: 500, updatedAt },
+      }]));
+      expect(response.status).toBe(200);
+      const deviceC = await loadClient(new IDBFactory());
+      await deviceC.seedDefaultData();
+      await deviceC.confirmSyncMigration(userId);
+      expect(await deviceC.trySync(userId)).toBe("synced");
+      expect(await deviceC.listPayments()).toMatchObject(expected);
+      expect((await deviceC.listPayments())[0].amount).toBe(500);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
   it("adopts the server's edited defaults and custom methods on a later device's first sync", async () => {
     const fetchMock = mockSyncTransport();
     try {
@@ -1142,6 +1209,7 @@ integrationDescribe("authenticated sync push", () => {
         ...newerUpdate,
         recurringPaymentId: null,
         recurringOccurrenceDate: null,
+        presetItemOrder: null,
       };
       expect(await deviceA.getPayment(initialPayment.id)).toEqual(synchronizedUpdate);
       expect(await deviceB.getPayment(initialPayment.id)).toEqual(synchronizedUpdate);

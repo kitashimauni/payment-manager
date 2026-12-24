@@ -172,6 +172,7 @@ function paymentRecord(row: typeof payments.$inferSelect): PullRecord {
         categoryId: row.categoryId,
         recurringPaymentId: row.recurringPaymentId,
         recurringOccurrenceDate: row.recurringOccurrenceDate,
+        presetItemOrder: row.presetItemOrder,
         paidAt: row.paidAt.toISOString(),
         createdAt: row.createdAt.toISOString(),
         updatedAt: row.updatedAt.toISOString(),

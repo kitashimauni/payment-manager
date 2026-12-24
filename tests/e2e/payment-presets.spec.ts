@@ -35,7 +35,7 @@ test("creates a four-line preset and records an edited run without changing its 
   await expect(quick).toContainText("4件");
   await quick.getByRole("button", { name: "確認" }).click();
   const run = page.getByRole("region", { name: `${name}を登録` });
-  await run.getByLabel("登録日").fill(previousMonthDate());
+  await run.getByLabel("登録日時").fill(`${previousMonthDate()}T08:45`);
   await run.getByLabel("行き・電車の今回の金額").fill("150");
   await run.getByRole("checkbox", { name: "帰り・電車" }).uncheck();
   await run.getByRole("button", { name: "この内容で登録" }).click();
@@ -102,7 +102,7 @@ test("brings the preset confirmation into view on a narrow screen", async ({ pag
   await page.locator(".preset-quick-row").filter({ hasText: name }).getByRole("button", { name: "確認", exact: true }).click();
   const run = page.getByRole("region", { name: `${name}を登録` });
   await expect(run).toBeInViewport();
-  await expect(run.getByLabel("登録日")).toBeVisible();
+  await expect(run.getByLabel("登録日時")).toBeVisible();
 });
 
 test("records a preset with one tap and allows the same preset to run again later", async ({ page }) => {
@@ -127,4 +127,69 @@ test("records a preset with one tap and allows the same preset to run again late
   await expect(page.getByRole("status")).toContainText("1件・￥400");
   await page.goto("/payments");
   await expect(page.locator(".payment-row").filter({ hasText: "往路" })).toHaveCount(2);
+});
+
+test.describe("preset payment times on an overseas device", () => {
+  test.use({ timezoneId: "America/Los_Angeles" });
+
+  test("keeps exact quick-run timestamps, original line order and a selected Japan datetime", async ({ page }) => {
+    const instant = "2026-12-24T03:34:56.789Z";
+    await page.clock.setFixedTime(new Date(instant));
+    await page.goto("/presets");
+    await page.getByLabel("プリセット名").fill("時刻テスト");
+    const titles = ["往路", "復路"];
+    for (const [index, title] of titles.entries()) {
+      if (index) await page.getByRole("button", { name: "＋ 明細を追加" }).click();
+      await page.getByLabel(`明細${index + 1}の名称`).fill(title);
+      await page.getByLabel(`明細${index + 1}の金額`).fill("100");
+    }
+    await page.getByRole("button", { name: "プリセットを追加", exact: true }).click();
+    await expect(page.getByRole("status")).toContainText("プリセットを追加しました");
+
+    await page.goto("/");
+    await page.locator(".preset-quick-button").click();
+    await expect(page.getByRole("status")).toContainText("2件・￥200");
+    await expect(page.locator(".payment-title")).toHaveText(titles);
+    await expect(page.locator(".payment-row time")).toHaveText(["12:34", "12:34"]);
+
+    await page.locator(".preset-quick-row").getByRole("button", { name: "確認" }).click();
+    const field = page.getByLabel("登録日時（日本時間）");
+    const submit = page.getByRole("button", { name: "この内容で登録" });
+    await expect(field).toHaveValue("2026-12-24T12:34");
+    await field.fill("");
+    await expect(submit).toBeDisabled();
+    await expect(page.locator(".preset-run-panel").getByRole("alert")).toContainText("登録日時");
+    await field.fill("2026-12-23T00:01");
+    await submit.click();
+    await expect(page.locator(".preset-run-panel")).toHaveCount(0);
+    await page.goto("/payments");
+    await page.reload();
+    await expect(page.locator(".payment-title")).toHaveText([...titles, ...titles]);
+    await expect(page.locator(".payment-row time")).toHaveText(["12:34", "12:34", "00:01", "00:01"]);
+    await expect(page.locator(".date-heading")).toHaveCount(2);
+    const past = "2026-12-22T15:01:00.000Z";
+    expect(await page.locator(".payment-row time").evaluateAll((elements) => elements.map((item) => item.getAttribute("datetime"))))
+      .toEqual([instant, instant, past, past]);
+    const created = await page.evaluate(() => new Promise<string[]>((resolve, reject) => {
+      const open = indexedDB.open("payment-manager-local");
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const request = db.transaction("payments").objectStore("payments").getAll();
+        request.onsuccess = () => resolve(request.result.map((row) => row.createdAt));
+        request.onerror = () => reject(request.error);
+        db.close();
+      };
+    }));
+    expect(created).toEqual(Array(4).fill(instant));
+
+    await page.locator(".payment-row-link").first().click();
+    await expect(page.locator("#edit-paid-at")).toHaveValue("2026-12-24T12:34");
+    await page.locator("#edit-title").fill("往路（変更）");
+    await page.getByRole("button", { name: "変更を保存" }).click();
+    await expect(page.getByRole("status")).toContainText("変更を保存しました");
+    await page.getByRole("link", { name: "履歴に戻る" }).click();
+    await expect(page.locator(".payment-row time").first()).toHaveAttribute("datetime", instant);
+    await expect(page.locator(".payment-title").first()).toHaveText("往路（変更）");
+  });
 });

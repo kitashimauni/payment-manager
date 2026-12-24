@@ -98,6 +98,10 @@ function parsePayment(value: unknown, index: number, schemaVersion: 1 | 2 | 3 | 
   if ((recurringPaymentId === null) !== (recurringOccurrenceDate === null)) {
     throw new Error(`payments[${index}]の定期支払い参照が正しくありません。`);
   }
+  const order = value.presetItemOrder;
+  if (order != null && (typeof order !== "number" || !Number.isInteger(order) || order < 0 || order >= MAX_PRESET_ITEMS)) {
+    throw new Error("明細の順序が正しくありません。");
+  }
   const payment: PaymentExportRecord = {
     id: requiredString(value, "id", `payments[${index}].id`, 200),
     amount: safeInteger(value, "amount", `payments[${index}].amount`, 1),
@@ -106,6 +110,7 @@ function parsePayment(value: unknown, index: number, schemaVersion: 1 | 2 | 3 | 
     groupId: nullableId(value, "groupId", `payments[${index}].groupId`, 200),
     categoryId: schemaVersion === 1 && !hasOwn(value, "categoryId") ? null : nullableId(value, "categoryId", `payments[${index}].categoryId`, 200),
     recurringPaymentId,
+    ...(order === undefined ? {} : { presetItemOrder: order }),
     recurringOccurrenceDate,
     paidAt: timestamp(value, "paidAt", `payments[${index}].paidAt`),
     createdAt: timestamp(value, "createdAt", `payments[${index}].createdAt`),

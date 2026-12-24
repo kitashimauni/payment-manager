@@ -1,3 +1,5 @@
+import { comparePayments } from "./payment";
+import { todayInJapan } from "./recurring";
 import type { Payment } from "./types";
 
 export const ALL_FILTER = "all";
@@ -51,9 +53,7 @@ function localDateKey(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
 
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${date.getFullYear()}-${month}-${day}`;
+  return todayInJapan(date);
 }
 
 export function isPaymentSearchActive(filters: PaymentSearchFilters) {
@@ -76,7 +76,7 @@ export function isPaymentVisible(payment: Payment, includeSecrets = false) {
 export function groupVisiblePaymentsByDay(visiblePayments: readonly Payment[]) {
   const days = new Map<string, { date: string; items: Payment[]; total: number }>();
   for (const payment of visiblePayments) {
-    const date = new Date(payment.paidAt).toLocaleDateString("ja-JP");
+    const date = new Date(payment.paidAt).toLocaleDateString("ja-JP", { timeZone: "Asia/Tokyo" });
     let day = days.get(date);
     if (!day) {
       day = { date, items: [], total: 0 };
@@ -116,10 +116,5 @@ export function filterPayments(payments: readonly Payment[], filters: PaymentSea
 
       return true;
     })
-    .sort((a, b) => {
-      const aTime = new Date(a.paidAt).getTime();
-      const bTime = new Date(b.paidAt).getTime();
-      if (Number.isNaN(aTime) || Number.isNaN(bTime)) return 0;
-      return bTime - aTime;
-    });
+    .sort(comparePayments);
 }
