@@ -75,6 +75,10 @@ function paymentChange(type: "PAYMENT_UPSERT" | "PAYMENT_DELETE", entityId: stri
   const payload = record(value, "change.payload");
   if (payload.id !== entityId) throw new SyncResponseValidationError("change.entityId must match payload.id");
   const ruleId = payload.recurringPaymentId === undefined ? undefined : nullableString(payload.recurringPaymentId, "change.payload.recurringPaymentId");
+  const order = payload.presetItemOrder;
+  if (order != null && (typeof order !== "number" || !Number.isInteger(order) || order < 0 || order >= MAX_PRESET_ITEMS)) {
+    throw new SyncResponseValidationError("Invalid change.payload.presetItemOrder");
+  }
   const occurrenceDate = payload.recurringOccurrenceDate === undefined ? undefined : payload.recurringOccurrenceDate === null ? null : dateOnly(payload.recurringOccurrenceDate, "change.payload.recurringOccurrenceDate");
   if ((ruleId ?? null) === null !== ((occurrenceDate ?? null) === null)) {
     throw new SyncResponseValidationError("change.payload recurring identity fields must be both set or both null");
@@ -97,6 +101,7 @@ function paymentChange(type: "PAYMENT_UPSERT" | "PAYMENT_DELETE", entityId: stri
       ...(payload.categoryId === undefined ? {} : { categoryId: nullableString(payload.categoryId, "change.payload.categoryId") }),
       ...(ruleId === undefined ? {} : { recurringPaymentId: ruleId }),
       ...(occurrenceDate === undefined ? {} : { recurringOccurrenceDate: occurrenceDate }),
+      ...(order === undefined ? {} : { presetItemOrder: order }),
       paidAt: isoDate(payload.paidAt, "change.payload.paidAt"),
     },
   };

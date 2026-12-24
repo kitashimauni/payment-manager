@@ -2,7 +2,7 @@
 
 import { useParams, useRouter } from "next/navigation";
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { formatDateTimeInput } from "@/lib/format";
+import { formatDateTimeInput, parseJapanDateTimeInput } from "@/lib/format";
 import { getPayment, listCategories, listAllGroups, listPaymentMethods, now, removePayment, savePayment, seedDefaultData, subscribeToLocalDataChanges, type LocalDataChange } from "@/lib/db";
 import type { Category, Group, Payment, PaymentMethod } from "@/lib/types";
 import { Toast } from "@/components/toast";
@@ -96,7 +96,13 @@ export default function PaymentDetailPage() {
       setToast("このグループは利用できません。グループを選び直してください。");
       return;
     }
-    const updated = { ...payment, amount: Number(amount), title: title.trim() || null, paymentMethodId: methodId, groupId: groupId || null, categoryId: categoryId || null, paidAt: new Date(paidAt).toISOString(), isSecret, updatedAt: now() };
+    // Preserve seconds and milliseconds when editing only the other fields.
+    const nextPaidAt = paidAt === formatDateTimeInput(payment.paidAt) ? payment.paidAt : parseJapanDateTimeInput(paidAt);
+    if (!nextPaidAt) {
+      setToast("支払日時を日本時間で入力してください。");
+      return;
+    }
+    const updated = { ...payment, amount: Number(amount), title: title.trim() || null, paymentMethodId: methodId, groupId: groupId || null, categoryId: categoryId || null, paidAt: nextPaidAt, isSecret, updatedAt: now() };
     await savePayment(updated);
     setPayment(updated);
     setToast("変更を保存しました");
@@ -123,7 +129,7 @@ export default function PaymentDetailPage() {
           <div className="field"><label className="field-label" htmlFor="edit-title">名目（任意）</label><input id="edit-title" className="text-input" maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="昼食、コンビニ…" /></div>
           <div className="field"><label className="field-label" htmlFor="edit-group">グループ（任意）</label><select id="edit-group" className="select-input" value={groupId} onChange={(event) => setGroupId(event.target.value)}><option value="">グループなし</option>{groups.filter((group) => group.status === "active" || group.id === payment.groupId).map((group) => <option value={group.id} key={group.id}>{group.name}{group.status === "archived" ? "（アーカイブ済み）" : ""}</option>)}</select></div>
           <div className="field"><label className="field-label" htmlFor="edit-category">カテゴリ（任意・グループとは別）</label><select id="edit-category" className="select-input" value={categoryId} onChange={(event) => setCategoryId(event.target.value)}><option value="">未分類</option>{categories.filter((category) => (category.isActive && !category.deletedAt) || category.id === categoryId).map((category) => <option value={category.id} key={category.id}>{category.name}{!category.isActive || category.deletedAt ? "（アーカイブ済み）" : ""}</option>)}</select></div>
-          <div className="field"><label className="field-label" htmlFor="edit-paid-at">支払日時</label><input id="edit-paid-at" className="text-input" type="datetime-local" value={paidAt} onChange={(event) => setPaidAt(event.target.value)} /></div>
+          <div className="field"><label className="field-label" htmlFor="edit-paid-at">支払日時（日本時間）</label><input id="edit-paid-at" className="text-input" type="datetime-local" value={paidAt} onChange={(event) => setPaidAt(event.target.value)} /></div>
         </div>
         <label className="secret-option" htmlFor="edit-payment-secret"><input id="edit-payment-secret" type="checkbox" checked={isSecret} onChange={(event) => setIsSecret(event.target.checked)} />シークレット支払い</label>
         <p className="helper-text secret-help">履歴では非表示。集計・同期・バックアップには含まれ、暗号化されません。</p>

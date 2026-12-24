@@ -32,9 +32,9 @@ function payment(id: string, overrides: Partial<Payment> = {}): Payment {
 
 describe("payment history search", () => {
   it("totals only matching rows by local day and omits hidden-only days", () => {
-    const evening = payment("evening", { paidAt: new Date(2026, 8, 1, 23, 59).toISOString(), amount: 400 });
-    const morning = payment("morning", { paidAt: new Date(2026, 8, 1, 9).toISOString(), amount: 700 });
-    const midnight = payment("midnight", { paidAt: new Date(2026, 8, 2).toISOString(), amount: 200, isSecret: true });
+    const evening = payment("evening", { paidAt: new Date("2026-09-01T23:59:00+09:00").toISOString(), amount: 400 });
+    const morning = payment("morning", { paidAt: new Date("2026-09-01T09:00:00+09:00").toISOString(), amount: 700 });
+    const midnight = payment("midnight", { paidAt: new Date("2026-09-02T00:00:00+09:00").toISOString(), amount: 200, isSecret: true });
     const payments = [
       morning, evening, midnight,
       payment("hidden", { paidAt: morning.paidAt, amount: 250, isSecret: true }),
@@ -59,7 +59,7 @@ describe("payment history search", () => {
     expect(isPaymentSearchActive({ ...DEFAULT_PAYMENT_SEARCH_FILTERS, categoryId: "food" })).toBe(true);
     expect(filterPayments(payments, { ...DEFAULT_PAYMENT_SEARCH_FILTERS, categoryId: "food", groupId: "trip" }).map((item) => item.id)).toEqual(["trip-food"]);
     expect(filterPayments(payments, { ...DEFAULT_PAYMENT_SEARCH_FILTERS, categoryId: NO_CATEGORY_FILTER }).map((item) => item.id)).toEqual(["unclassified"]);
-    expect(filterPayments(payments, { ...DEFAULT_PAYMENT_SEARCH_FILTERS, categoryId: "food", groupId: "trip" }, { includeSecrets: true }).map((item) => item.id)).toEqual(["trip-food", "hidden-food"]);
+    expect(filterPayments(payments, { ...DEFAULT_PAYMENT_SEARCH_FILTERS, categoryId: "food", groupId: "trip" }, { includeSecrets: true }).map((item) => item.id)).toEqual(["hidden-food", "trip-food"]);
   });
   it("hides secrets from ordinary searches and includes them only with an explicit reveal", () => {
     const payments = [
@@ -138,4 +138,13 @@ describe("payment history search", () => {
     expect(filterPayments(payments, DEFAULT_PAYMENT_SEARCH_FILTERS).map((item) => item.id)).toEqual(["newer", "older"]);
     expect(isPaymentSearchActive({ ...DEFAULT_PAYMENT_SEARCH_FILTERS, groupId: ALL_FILTER })).toBe(false);
   });
+});
+
+it("orders by payment time, then registration time, then stable id", () => {
+  const payments = [
+    payment("b"), payment("a"),
+    payment("new", { createdAt: "2026-09-01T12:00:01.000Z" }),
+    payment("later", { paidAt: "2026-09-01T12:00:00.001Z" }),
+  ];
+  expect(filterPayments(payments, DEFAULT_PAYMENT_SEARCH_FILTERS).map(item => item.id)).toEqual(["later", "new", "a", "b"]);
 });

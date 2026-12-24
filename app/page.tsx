@@ -17,19 +17,18 @@ import {
   subscribeToLocalDataChanges,
   uuid,
 } from "@/lib/db";
-import { formatYen } from "@/lib/format";
+import { formatDateTimeInput, formatYen, parseJapanDateTimeInput } from "@/lib/format";
 import type { Category, Group, Payment, PaymentMethod, PaymentPreset, UserSettings } from "@/lib/types";
 import { PaymentList } from "@/components/payment-list";
 import { AmountInput } from "@/components/amount-input";
 import { OfflineAwareLink } from "@/components/offline-aware-link";
 import { Toast } from "@/components/toast";
 import { warmOfflineRoutes } from "@/lib/pwa";
-import { createPayment } from "@/lib/payment";
+import { comparePayments, createPayment } from "@/lib/payment";
 import { resolveSelectedPaymentMethodId } from "@/lib/payment-method-selection";
 import { createLatestRefresh } from "@/lib/latest-refresh";
 import { presetExecutionError, resolvePresetItems } from "@/lib/payment-preset";
 import { isPaymentVisible } from "@/lib/payment-search";
-import { isCivilDate, todayInJapan } from "@/lib/recurring";
 
 const PRESET_RUN_TOKEN_PREFIX = "payment-manager:preset-run:";
 
@@ -67,7 +66,7 @@ export default function HomePage() {
   const [selectedMethodId, setSelectedMethodId] = useState("");
   const [selectedCategoryId, setSelectedCategoryId] = useState("");
   const [runPreset, setRunPreset] = useState<PaymentPreset | null>(null);
-  const [runDate, setRunDate] = useState(todayInJapan());
+  const [runDateTime, setRunDateTime] = useState("");
   const [runAmounts, setRunAmounts] = useState<Record<string, string>>({});
   const [runIncluded, setRunIncluded] = useState<Record<string, boolean>>({});
   const [runExecutionId, setRunExecutionId] = useState("");
@@ -95,7 +94,10 @@ export default function HomePage() {
     () => runPreset ? resolvePresetItems(runPreset, { paymentMethods: displayMethods, groups, categories }, runOverrides) : [],
     [runPreset, displayMethods, groups, categories, runOverrides],
   );
-  const runValidationError = runPreset ? presetExecutionError(resolvedRunItems) : null;
+  const runPaidAt = parseJapanDateTimeInput(runDateTime);
+  const runValidationError = runPreset
+    ? (!runPaidAt ? "登録日時を日本時間で入力してください。" : presetExecutionError(resolvedRunItems))
+    : null;
 
   function refresh() {
     return latestRefresh.run(async () => {
@@ -187,7 +189,7 @@ export default function HomePage() {
     });
     await savePayment(payment);
     window.localStorage.setItem("payment-log:last-method", selectedMethodId);
-    if (!payment.isSecret) setRecent((items) => [payment, ...items].slice(0, 4));
+    if (!payment.isSecret) setRecent((items) => [payment, ...items.filter((item) => item.id !== payment.id)].sort(comparePayments).slice(0, 4));
     setAmount("");
     setTitle("");
     setIsSecret(false);
@@ -197,7 +199,7 @@ export default function HomePage() {
 
   function openPresetRun(preset: PaymentPreset) {
     setRunPreset(preset);
-    setRunDate(todayInJapan());
+    setRunDateTime(formatDateTimeInput(now()));
     setRunAmounts(Object.fromEntries(preset.items.map((item) => [item.id, String(item.amount)])));
     setRunIncluded(Object.fromEntries(preset.items.map((item) => [item.id, true])));
     setRunExecutionId(presetRunToken(preset.id));
@@ -205,12 +207,8 @@ export default function HomePage() {
     setError("");
   }
 
-  async function performPresetRun(preset: PaymentPreset, items: typeof resolvedRunItems, executionId: string, date: string) {
+  async function performPresetRun(preset: PaymentPreset, items: typeof resolvedRunItems, executionId: string, paidAt?: string) {
     if (presetInFlight.current) return;
-    if (!isCivilDate(date)) {
-      setError("登録日を確認してください。");
-      return;
-    }
     presetInFlight.current = true;
     setPresetBusy(true);
     setError("");
@@ -220,7 +218,7 @@ export default function HomePage() {
         preset,
         items,
         executionId,
-        paidAt: new Date(`${date}T00:00:00.000+09:00`).toISOString(),
+        paidAt: paidAt ?? timestamp,
         timestamp,
       });
       clearPresetRunToken(preset.id);
@@ -247,7 +245,7 @@ export default function HomePage() {
       if (validation) setError(validation);
       return;
     }
-    void performPresetRun(preset, items, presetRunToken(preset.id), todayInJapan());
+    void performPresetRun(preset, items, presetRunToken(preset.id));
   }
 
   async function undo() {
@@ -356,7 +354,7 @@ export default function HomePage() {
         <aside className="side-stack">
           {runPreset ? <section className="panel preset-run-panel" ref={runPanelRef} tabIndex={-1} aria-labelledby="preset-run-heading">
             <div className="panel-heading"><h2 id="preset-run-heading">{runPreset.name}を登録</h2><button className="small-button" type="button" disabled={presetBusy} onClick={() => setRunPreset(null)}>閉じる</button></div>
-            <label className="field" htmlFor="preset-run-date"><span className="field-label">登録日</span><input id="preset-run-date" className="text-input" type="date" value={runDate} disabled={presetBusy} onChange={(event) => setRunDate(event.target.value)} /></label>
+            <label className="field" htmlFor="preset-run-date"><span className="field-label">登録日時（日本時間）</span><input id="preset-run-date" className="text-input" type="datetime-local" required value={runDateTime} disabled={presetBusy} onChange={(event) => setRunDateTime(event.target.value)} /></label>
             <ul className="preset-run-items">
               {resolvedRunItems.map((item) => <li className={item.included ? "preset-run-item" : "preset-run-item excluded"} key={item.itemId}>
                 <label className="preset-run-toggle"><input type="checkbox" checked={item.included} disabled={presetBusy} onChange={(event) => setRunIncluded((current) => ({ ...current, [item.itemId]: event.target.checked }))} /><strong>{item.title || "名称未設定"}</strong></label>
@@ -367,7 +365,7 @@ export default function HomePage() {
             </ul>
             {runValidationError ? <p className="error-text" role="alert">{runValidationError}</p> : null}
             <p className="helper-text">保存済みのプリセット定義は変更されません。チェックを外した明細は登録されません。</p>
-            <button className="primary-button" type="button" disabled={presetBusy || Boolean(runValidationError)} onClick={() => void performPresetRun(runPreset, resolvedRunItems, runExecutionId, runDate)}>{presetBusy ? "登録中…" : "この内容で登録"}</button>
+            <button className="primary-button" type="button" disabled={presetBusy || Boolean(runValidationError)} onClick={() => { if (runPaidAt) void performPresetRun(runPreset, resolvedRunItems, runExecutionId, runPaidAt); }}>{presetBusy ? "登録中…" : "この内容で登録"}</button>
           </section> : null}
           <section className="panel">
             <div className="panel-heading">

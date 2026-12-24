@@ -1,3 +1,4 @@
+import { todayInJapan } from "./recurring";
 import type { Category, Group, Payment, PaymentMethod } from "./types";
 
 export type SummaryPeriod = {
@@ -20,16 +21,11 @@ export type PaymentSummary = {
   byPaymentMethod: PaymentSummaryRow[];
 };
 
-function dateInputValue(date: Date) {
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${date.getFullYear()}-${month}-${day}`;
-}
-
 export function getMonthPeriod(referenceDate: Date, monthOffset = 0): SummaryPeriod {
-  const firstDay = new Date(referenceDate.getFullYear(), referenceDate.getMonth() + monthOffset, 1);
-  const lastDay = new Date(firstDay.getFullYear(), firstDay.getMonth() + 1, 0);
-  return { fromDate: dateInputValue(firstDay), toDate: dateInputValue(lastDay) };
+  const [year, month] = todayInJapan(referenceDate).split("-").map(Number);
+  const first = new Date(Date.UTC(year, month - 1 + monthOffset, 1));
+  const last = new Date(Date.UTC(year, month + monthOffset, 0));
+  return { fromDate: first.toISOString().slice(0, 10), toDate: last.toISOString().slice(0, 10) };
 }
 
 export function formatSummaryPeriod(period: SummaryPeriod) {
@@ -44,7 +40,7 @@ function localDateKey(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return null;
 
-  return dateInputValue(date);
+  return todayInJapan(date);
 }
 
 function sortRows(rows: PaymentSummaryRow[]) {

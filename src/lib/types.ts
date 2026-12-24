@@ -12,6 +12,8 @@ export type Payment = {
   recurringOccurrenceDate?: string | null;
   /** Display-only privacy flag; not encryption or access control. */
   isSecret: boolean;
+  /** Zero-based line position at execution. Absent on legacy payments. */
+  presetItemOrder?: number | null;
   paidAt: string;
   createdAt: string;
   updatedAt: string;

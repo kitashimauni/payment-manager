@@ -14,7 +14,7 @@ import type {
 } from "./types";
 import { defaultPaymentMethods } from "./default-payment-methods";
 import { paymentMethodDrafts, type PaymentMethodDraft } from "./payment-method-draft";
-import { normalizePayment } from "./payment";
+import { comparePayments, normalizePayment } from "./payment";
 import { buildPresetPayments, resolvePresetItems, type ResolvedPresetItem } from "./payment-preset";
 import { defaultRecordingMode, isCivilDate, isRecurringFrequency, isRecurringSchedule, recurringOccurrenceSkipId, recurringPaymentId } from "./recurring";
 import { parseSyncPullResponse, parseSyncPushResponse } from "./sync";
@@ -486,9 +486,10 @@ export function importPaymentBackup(data: PaymentExportData) {
             return;
           }
 
+          const savedOrder = storeName === "payments" ? (current as Payment | undefined)?.presetItemOrder : null;
           const incoming = storeName === "recurringPayments"
             ? withPreviousSchedule(value, current as RecurringPayment | undefined)
-            : value;
+            : savedOrder == null ? value : { ...value, presetItemOrder: savedOrder };
           transaction.objectStore(storeName).put(incoming);
           const operation = "deletedAt" in incoming && incoming.deletedAt && deleted ? deleted : upsert;
           addOutboxOperation(transaction, operation, incoming.id, incoming);
@@ -563,7 +564,7 @@ export function seedDefaultData() {
 
 export async function listPayments(includeDeleted = false) {
   const payments = (await getAll<Payment>("payments")).filter((payment) => includeDeleted || !payment.deletedAt).map(normalizePayment);
-  return payments.sort((a, b) => new Date(b.paidAt).getTime() - new Date(a.paidAt).getTime());
+  return payments.sort(comparePayments);
 }
 
 export function getPayment(id: string) {
@@ -1686,6 +1687,8 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
               const previous = previousEntity as Payment | undefined;
               remote.value = {
                 ...(remote.value as Payment),
+                ...(change.payload.presetItemOrder == null && previous?.presetItemOrder != null
+                  ? { presetItemOrder: previous.presetItemOrder } : {}),
                 // Missing fields in older servers are not an instruction to
                 // clear the values created by a newer client.
                 isSecret: change.payload.isSecret === undefined ? previous?.isSecret === true : change.payload.isSecret,

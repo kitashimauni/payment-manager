@@ -112,7 +112,8 @@ export function buildPresetPayments({
 }): Payment[] {
   const error = presetExecutionError(items);
   if (error) throw new Error(error);
-  return items.filter((item) => item.included).map((item) => ({
+  return items.flatMap((item, presetItemOrder) => item.included ? [{
+    presetItemOrder,
     id: presetPaymentId(executionId, item.itemId),
     amount: item.amount,
     paymentMethodId: item.paymentMethodId,
@@ -124,5 +125,5 @@ export function buildPresetPayments({
     createdAt: timestamp,
     updatedAt: timestamp,
     deletedAt: null,
-  }));
+  }] : []);
 }

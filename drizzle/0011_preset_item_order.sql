@@ -1,0 +1,2 @@
+ALTER TABLE "payments" ADD COLUMN "preset_item_order" integer;--> statement-breakpoint
+ALTER TABLE "payments" ADD CONSTRAINT "payments_preset_item_order_nonnegative" CHECK ("payments"."preset_item_order" >= 0);
