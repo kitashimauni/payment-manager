@@ -491,7 +491,9 @@ export function importPaymentBackup(data: PaymentExportData) {
           const savedOrder = storeName === "payments" ? (current as Payment | undefined)?.presetItemOrder : null;
           const incoming = storeName === "recurringPayments"
             ? withPreviousSchedule(value, current as RecurringPayment | undefined)
-            : savedOrder == null ? value : { ...value, presetItemOrder: savedOrder };
+            : storeName === "recurringOccurrenceSkips" && (current as RecurringOccurrenceSkip | undefined)?.recordedPaymentIds?.length
+              ? { ...value, isSkipped: true, recordedPaymentIds: (current as RecurringOccurrenceSkip).recordedPaymentIds }
+              : savedOrder == null ? value : { ...value, presetItemOrder: savedOrder };
           transaction.objectStore(storeName).put(incoming);
           const operation = "deletedAt" in incoming && incoming.deletedAt && deleted ? deleted : upsert;
           addOutboxOperation(transaction, operation, incoming.id, incoming);
@@ -1834,7 +1836,11 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
               !hasPendingLocalChange && isUntouchedDefaultSeed(previousEntity as StoredPaymentMethod | undefined);
             const authoritativeOccurrence = change.type === "RECURRING_SKIP_UPSERT" &&
               !hasPendingLocalChange && Boolean((previousEntity as RecurringOccurrenceSkip | undefined)?.recordedPaymentIds?.length);
-            if (!recurringTombstone && !replaceDefaultSeed && !authoritativeOccurrence &&
+            const authoritativePresetPayment = (change.type === "PAYMENT_UPSERT" || change.type === "PAYMENT_DELETE") &&
+              !hasPendingLocalChange && Boolean((remote.value as Payment).presetItemOrder != null &&
+                remote.value.id.startsWith("preset:scheduled-") && previousEntity &&
+                (previousEntity as Payment).createdAt !== (remote.value as Payment).createdAt);
+            if (!recurringTombstone && !replaceDefaultSeed && !authoritativeOccurrence && !authoritativePresetPayment &&
               !shouldApplyRemote(previousEntity, remote.value, hasPendingLocalChange)) {
               continue;
             }
