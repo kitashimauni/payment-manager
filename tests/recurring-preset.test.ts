@@ -78,6 +78,35 @@ describe("scheduled preset occurrence", () => {
     expect((await db.listPayments()).find((payment) => payment.id === recorded[0].id)?.amount).toBe(900);
   });
 
+  it("replaces an overlapping losing run even when both recording timestamps coincide", async () => {
+    const { rule, preset } = await setup();
+    const items = resolvePresetItems(preset, {
+      paymentMethods: await db.listPaymentMethods(), groups: [], categories: [],
+    });
+    items[1].included = false;
+    const provisional = await db.executeRecurringPresetOccurrence({
+      rule, preset, items, occurrenceDate: day, paidAt: at, timestamp: at,
+    });
+    const marker = (await db.getRecurringOccurrenceSkip(recurringOccurrenceSkipId(ruleId, day)))!;
+    await db.savePayment({ ...provisional[0], amount: 999, updatedAt: "2026-12-25T12:00:00.000Z" });
+    const winner = [
+      { ...provisional[0], amount: 123 },
+      { ...provisional[0], id: `preset:scheduled-${ruleId}-${day}:bus-out`, title: "bus-out", amount: 456, presetItemOrder: 1 },
+    ];
+    const acceptedIds = new Set((await db.listOutbox()).map((entry) => entry.id));
+    await db.applyRemoteChanges([
+      { type: "RECURRING_SKIP_UPSERT", entityId: marker.id,
+        payload: { ...marker, recordedPaymentIds: winner.map((payment) => payment.id) } },
+      ...winner.map((payment) => ({ type: "PAYMENT_UPSERT" as const, entityId: payment.id, payload: payment })),
+    ], "winner-cursor", await db.getSyncState(), {
+      acceptedIds, rejectedPaymentIds: new Set(provisional.slice(1).map((payment) => payment.id)),
+    });
+    expect((await db.listPayments(true)).map((payment) => [payment.id, payment.amount]).sort())
+      .toEqual(winner.map((payment) => [payment.id, payment.amount]).sort());
+    expect(await db.getRecurringOccurrenceSkip(marker.id)).toMatchObject({ recordedPaymentIds: winner.map((payment) => payment.id) });
+    expect(await db.listOutbox()).toEqual([]);
+  });
+
   it("does not record a skipped occurrence or partially persist an invalid preset run", async () => {
     const { rule, preset } = await setup();
     const items = resolvePresetItems(preset, {

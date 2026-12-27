@@ -1934,6 +1934,21 @@ export function applyRemoteChanges(
             }
           };
           settlement?.rejectedPaymentIds.forEach(discardProvisional);
+          // Different line sets identify different runs, even if the recording
+          // timestamps coincide. Remove every provisional line (including
+          // shared deterministic IDs) before applying the canonical line set.
+          // The server returns the entire winning occurrence on conflicts.
+          for (const change of changes) {
+            if (change.type !== "RECURRING_SKIP_UPSERT") continue;
+            const key = changeEntityKey(change);
+            const previous = localByKey.get(key) as RecurringOccurrenceSkip | undefined;
+            if (pendingKeys.has(key) || !previous?.recordedPaymentIds?.length) continue;
+            const ids = change.payload.recordedPaymentIds ?? [];
+            if (ids.length !== previous.recordedPaymentIds.length ||
+                ids.some((id, index) => id !== previous.recordedPaymentIds?.[index])) {
+              previous.recordedPaymentIds.forEach(discardProvisional);
+            }
+          }
 
           for (const change of changes) {
             const remote = remoteEntity(change);
