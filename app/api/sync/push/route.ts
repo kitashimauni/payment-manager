@@ -631,6 +631,13 @@ export async function POST(request: Request) {
         // Legacy clients omit schedule on rename/pause. Only carry it over
         // for the same frequency, since weekdays and month days are exclusive.
         const schedule = payload.schedule ?? (existing?.frequency === payload.frequency ? existing.schedule : null);
+        const presetId = payload.presetId === undefined ? existing?.presetId ?? null : payload.presetId;
+        if (presetId && recordingMode !== "confirm") throw new PushRejectedError("preset rules require confirmation");
+        if (presetId) {
+          const [preset] = await transaction.select({ id: paymentPresets.id }).from(paymentPresets)
+            .where(and(eq(paymentPresets.userId, userId), eq(paymentPresets.id, presetId))).limit(1);
+          if (!preset) throw new PushRejectedError("preset is not owned by the authenticated user");
+        }
         const saved = await transaction
           .insert(recurringPayments)
           .values({
@@ -640,6 +647,7 @@ export async function POST(request: Request) {
             amount: payload.amount,
             amountType: payload.amountType,
             recordingMode,
+            presetId,
             paymentMethodId: payload.paymentMethodId,
             groupId,
             categoryId: payload.categoryId,
@@ -660,6 +668,7 @@ export async function POST(request: Request) {
               amount: payload.amount,
               amountType: payload.amountType,
               recordingMode,
+              presetId,
               paymentMethodId: payload.paymentMethodId,
               groupId,
               categoryId: payload.categoryId,
@@ -688,56 +697,49 @@ export async function POST(request: Request) {
       };
 
       const saveRecurringSkip = async (payload: RecurringSkipPushPayload) => {
-        const [rule] = await transaction
-          .select({ id: recurringPayments.id })
-          .from(recurringPayments)
-          .where(and(eq(recurringPayments.userId, userId), eq(recurringPayments.id, payload.recurringPaymentId)))
-          .limit(1);
+        const [rule] = await transaction.select({ id: recurringPayments.id }).from(recurringPayments)
+          .where(and(eq(recurringPayments.userId, userId), eq(recurringPayments.id, payload.recurringPaymentId))).limit(1);
         if (!rule) throw new PushRejectedError("recurring rule is not available");
-        const [payment] = await transaction
-          .select({ id: payments.id })
-          .from(payments)
-          .where(and(
-            eq(payments.userId, userId),
-            eq(payments.id, recurringPaymentId(payload.recurringPaymentId, payload.occurrenceDate)),
-          ))
-          .limit(1);
-        // A recorded Payment is authoritative; a late skip must not hide it.
-        const isSkipped = payload.isSkipped && !payment;
-        const saved = await transaction
-          .insert(recurringOccurrenceSkips)
+        const ids = payload.recordedPaymentIds ?? null;
+        if (ids?.some((id) => !id.startsWith(`preset:scheduled-${payload.recurringPaymentId}-${payload.occurrenceDate}:`))) {
+          throw new PushRejectedError("recorded payment IDs do not belong to this occurrence");
+        }
+        const [current] = await transaction.select().from(recurringOccurrenceSkips)
+          .where(and(eq(recurringOccurrenceSkips.userId, userId), eq(recurringOccurrenceSkips.id, payload.id))).limit(1);
+        const existingPayments = await transaction.select({ id: payments.id }).from(payments)
+          .where(and(eq(payments.userId, userId), eq(payments.recurringPaymentId, payload.recurringPaymentId),
+            eq(payments.recurringOccurrenceDate, payload.occurrenceDate)));
+        // First processed claim wins across offline devices; a late run may not
+        // replace an earlier skip or the line-set of an earlier preset run.
+        const competing = ids && (current?.isSkipped || existingPayments.some((row) => !ids.includes(row.id)));
+        if (current?.recordedPaymentIds?.length || competing) {
+          if (current) staleChanges.push(recurringSkipChange(current));
+          return;
+        }
+        const isSkipped = payload.isSkipped && existingPayments.length === 0;
+        const saved = await transaction.insert(recurringOccurrenceSkips)
           .values({
-            id: payload.id,
-            userId,
-            recurringPaymentId: payload.recurringPaymentId,
-            occurrenceDate: payload.occurrenceDate,
-            isSkipped,
-            createdAt: date(payload.createdAt),
-            updatedAt: date(payload.updatedAt),
+            id: payload.id, userId,
+            recurringPaymentId: payload.recurringPaymentId, occurrenceDate: payload.occurrenceDate,
+            isSkipped, recordedPaymentIds: ids,
+            createdAt: date(payload.createdAt), updatedAt: date(payload.updatedAt),
             deletedAt: payload.deletedAt === null ? null : date(payload.deletedAt),
           })
           .onConflictDoUpdate({
             target: [recurringOccurrenceSkips.userId, recurringOccurrenceSkips.id],
             where: sql`${recurringOccurrenceSkips.updatedAt} <= excluded.updated_at`,
             set: {
-              isSkipped,
+              isSkipped, recordedPaymentIds: ids,
               updatedAt: date(payload.updatedAt),
               deletedAt: payload.deletedAt === null ? null : date(payload.deletedAt),
               syncVersion: nextSyncVersion(),
             },
-          })
-          .returning();
-        if (saved.length === 0) {
-          const [current] = await transaction
-            .select()
-            .from(recurringOccurrenceSkips)
-            .where(and(eq(recurringOccurrenceSkips.userId, userId), eq(recurringOccurrenceSkips.id, payload.id)))
-            .limit(1);
-          if (!current) throw new Error("recurring skip conflict row disappeared");
-          staleChanges.push(recurringSkipChange(current));
-        } else if (saved[0].isSkipped !== payload.isSkipped) {
-          staleChanges.push(recurringSkipChange(saved[0]));
-        }
+          }).returning();
+        if (!saved.length) {
+          const [latest] = await transaction.select().from(recurringOccurrenceSkips)
+            .where(and(eq(recurringOccurrenceSkips.userId, userId), eq(recurringOccurrenceSkips.id, payload.id))).limit(1);
+          if (latest) staleChanges.push(recurringSkipChange(latest));
+        } else if (saved[0].isSkipped !== payload.isSkipped) staleChanges.push(recurringSkipChange(saved[0]));
       };
 
       const clearOccurrenceSkip = async (ruleId: string, occurrenceDate: string, at: Date) => {
@@ -747,7 +749,7 @@ export async function POST(request: Request) {
           .from(recurringOccurrenceSkips)
           .where(and(eq(recurringOccurrenceSkips.userId, userId), eq(recurringOccurrenceSkips.id, skipId)))
           .limit(1);
-        if (!row?.isSkipped) return;
+        if (!row?.isSkipped || row.recordedPaymentIds?.length) return;
         const [updated] = await transaction.update(recurringOccurrenceSkips)
           .set({
             isSkipped: false,
@@ -785,6 +787,33 @@ export async function POST(request: Request) {
         }
         if (payload.categoryId !== null && payload.categoryId !== undefined) await assertCategoryOwned(payload.categoryId);
         if (payload.recurringPaymentId) await assertRecurringOwned(payload.recurringPaymentId);
+        // A scheduled preset run carries an authoritative per-occurrence line
+        // list in the skip/processed row. The skip operation is applied before
+        // Payment operations in this same PostgreSQL transaction.
+        if (payload.recurringPaymentId && payload.recurringOccurrenceDate &&
+            payload.presetItemOrder != null && payload.id.startsWith("preset:scheduled-")) {
+          const skipId = recurringOccurrenceSkipId(payload.recurringPaymentId, payload.recurringOccurrenceDate);
+          const [claim] = await transaction.select().from(recurringOccurrenceSkips)
+            .where(and(eq(recurringOccurrenceSkips.userId, userId), eq(recurringOccurrenceSkips.id, skipId))).limit(1);
+          if (!claim?.recordedPaymentIds?.includes(payload.id)) {
+            // Record a durable tombstone so the losing offline device removes
+            // its provisional line on Pull, rather than counting two runs.
+            const rejectedAt = new Date(Math.max(Date.now(), Date.parse(payload.updatedAt) + 1));
+            const [tombstone] = await transaction.insert(payments).values({
+              id: payload.id, userId, amount: payload.amount,
+              paymentMethodId: payload.paymentMethodId, title: payload.title,
+              isSecret: payload.isSecret ?? false, groupId: null,
+              categoryId: payload.categoryId ?? null,
+              recurringPaymentId: payload.recurringPaymentId, recurringOccurrenceDate: payload.recurringOccurrenceDate,
+              presetItemOrder: payload.presetItemOrder, paidAt: date(payload.paidAt),
+              createdAt: date(payload.createdAt), updatedAt: rejectedAt, deletedAt: rejectedAt,
+            }).onConflictDoNothing().returning();
+            const [authoritative] = tombstone ? [tombstone] : await transaction.select().from(payments)
+              .where(and(eq(payments.userId, userId), eq(payments.id, payload.id))).limit(1);
+            if (authoritative) staleChanges.push(paymentChange(authoritative));
+            return;
+          }
+        }
 
         if (existing?.recurringPaymentId && payload.recurringPaymentId !== undefined &&
           (existing.recurringPaymentId !== payload.recurringPaymentId ||
