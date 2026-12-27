@@ -84,6 +84,85 @@ integrationDescribe("authenticated sync push", () => {
     await sqlClient.end({ timeout: 1 });
   });
 
+  it("records one preset occurrence atomically and rejects a competing offline run", async () => {
+    const ruleId = "weekly-commute";
+    const occurrenceDate = "2026-09-06";
+    const prefix = `preset:scheduled-${ruleId}-${occurrenceDate}:`;
+    const firstIds = [`${prefix}out`, `${prefix}back`];
+    const markerId = `recurring-skip:${ruleId}:${occurrenceDate}`;
+    const makeOp = (type: string, id: string, payload: unknown) => ({
+      id: `op-${type}-${id}`, type, entityId: id, createdAt: timestamp, payload,
+    });
+    const preset: PaymentPreset = {
+      id: "commute-preset", name: "出勤", items: ["out", "back"].map((id) => ({
+        id, title: id, amount: 180, paymentMethodId: "default-method-0",
+        categoryId: null, groupId: null, isSecret: false,
+      })),
+      isActive: true, statusUpdatedAt: timestamp, createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    };
+    const rule: RecurringPayment = {
+      id: ruleId, name: "通勤", presetId: preset.id,
+      amount: null, amountType: "variable", recordingMode: "confirm", paymentMethodId: "default-method-0",
+      groupId: null, categoryId: null, startDate: occurrenceDate, endDate: null,
+      frequency: "weekly", isActive: true,
+      createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    };
+    const marker = {
+      id: markerId, recurringPaymentId: ruleId, occurrenceDate, isSkipped: true,
+      recordedPaymentIds: firstIds, createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    };
+    const payments = firstIds.map((id, index) => ({
+      id, title: preset.items[index].title, amount: preset.items[index].amount,
+      paymentMethodId: "default-method-0", isSecret: false, groupId: null, categoryId: null,
+      recurringPaymentId: ruleId, recurringOccurrenceDate: occurrenceDate,
+      presetItemOrder: index, paidAt: timestamp, createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    }));
+    const first = [
+      makeOp("PRESET_UPSERT", preset.id, preset),
+      makeOp("RECURRING_UPSERT", rule.id, rule),
+      makeOp("RECURRING_SKIP_UPSERT", markerId, marker),
+      ...payments.map((payment) => makeOp("PAYMENT_UPSERT", payment.id, payment)),
+    ];
+    expect((await post(request(first))).status).toBe(200);
+    const accepted = await database.select().from(tables.payments).where(and(
+      eq(tables.payments.userId, userId), eq(tables.payments.recurringPaymentId, ruleId)));
+    expect(accepted).toHaveLength(2);
+    expect(accepted.map((payment) => payment.presetItemOrder)).toEqual([0, 1]);
+    const [claim] = await database.select().from(tables.recurringOccurrenceSkips)
+      .where(and(eq(tables.recurringOccurrenceSkips.userId, userId), eq(tables.recurringOccurrenceSkips.id, markerId)));
+    expect(claim.recordedPaymentIds).toEqual(firstIds);
+
+    const rivalTime = "2026-09-07T00:00:00.000Z";
+    const extraId = `${prefix}extra`;
+    const rivalMarker = { ...marker, recordedPaymentIds: [firstIds[0], extraId], updatedAt: rivalTime };
+    const rivalLine = {
+      ...payments[0], amount: 9999, createdAt: rivalTime, updatedAt: rivalTime,
+    };
+    const extraLine = {
+      ...payments[1], id: extraId, createdAt: rivalTime, updatedAt: rivalTime,
+    };
+    const competing = [
+      makeOp("RECURRING_SKIP_UPSERT", markerId, rivalMarker),
+      makeOp("PAYMENT_UPSERT", rivalLine.id, rivalLine),
+      makeOp("PAYMENT_UPSERT", extraId, extraLine),
+    ];
+    const response = await post(request(competing));
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.accepted).toHaveLength(3);
+    expect(body.changes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "RECURRING_SKIP_UPSERT", payload: expect.objectContaining({
+        recordedPaymentIds: firstIds,
+      }) }),
+      expect.objectContaining({ type: "PAYMENT_DELETE", entityId: extraId }),
+    ]));
+    const rows = await database.select().from(tables.payments)
+      .where(and(eq(tables.payments.userId, userId), eq(tables.payments.recurringPaymentId, ruleId)));
+    expect(rows.filter((row) => !row.deletedAt).map((row) => row.id)).toEqual(firstIds);
+    expect(rows.find((row) => row.id === firstIds[0])?.amount).toBe(180);
+    expect(rows.find((row) => row.id === extraId)?.deletedAt).not.toBeNull();
+  });
+
   it("assigns the session user, upserts related entities, and accepts all operations", async () => {
     const operations = [
       {
