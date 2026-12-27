@@ -1833,8 +1833,9 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
             // and subsequent merges use ordinary LWW. Never infer this for legacy rows.
             const replaceDefaultSeed = change.type === "PAYMENT_METHOD_UPSERT" &&
               !hasPendingLocalChange && isUntouchedDefaultSeed(previousEntity as StoredPaymentMethod | undefined);
-            const authoritativeOccurrence = change.type === "RECURRING_SKIP_UPSERT" &&
-              !hasPendingLocalChange && Boolean((previousEntity as RecurringOccurrenceSkip | undefined)?.recordedPaymentIds?.length);
+            const authoritativeOccurrence = change.type === "RECURRING_SKIP_UPSERT" && !hasPendingLocalChange &&
+              Boolean((previousEntity as RecurringOccurrenceSkip | undefined)?.recordedPaymentIds?.length ||
+                (remote.value as RecurringOccurrenceSkip).recordedPaymentIds?.length);
             const authoritativePresetPayment = (change.type === "PAYMENT_UPSERT" || change.type === "PAYMENT_DELETE") &&
               !hasPendingLocalChange && Boolean((remote.value as Payment).presetItemOrder != null &&
                 remote.value.id.startsWith("preset:scheduled-") && previousEntity &&
