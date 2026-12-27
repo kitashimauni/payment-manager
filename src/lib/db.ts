@@ -615,7 +615,7 @@ export function savePayment(payment: Payment) {
         skipRequest.onsuccess = () => {
           try {
             const skip = skipRequest.result as RecurringOccurrenceSkip | undefined;
-            if (skip?.isSkipped) {
+            if (skip?.isSkipped && !skip.recordedPaymentIds?.length) {
               const updated = { ...skip, isSkipped: false, updatedAt: nextTimestamp([skip]), deletedAt: null };
               transaction.objectStore("recurringOccurrenceSkips").put(updated);
               addOutboxOperation(transaction, "RECURRING_SKIP_UPSERT", skipId, updated);
