@@ -820,6 +820,13 @@ export async function POST(request: Request) {
            existing.recurringOccurrenceDate !== payload.recurringOccurrenceDate)) {
           throw new PushRejectedError("recurring occurrence identity cannot be changed after recording");
         }
+        if (existing?.recurringPaymentId && existing.presetItemOrder != null &&
+            payload.presetItemOrder != null && existing.createdAt.toISOString() !== payload.createdAt) {
+          // A second offline run used the same deterministic item ID; it may
+          // not overwrite the first device's authoritative recorded amount.
+          staleChanges.push(paymentChange(existing));
+          return;
+        }
         if (existing?.recurringPaymentId && existing.deletedAt && payload.deletedAt === null) {
           // A deleted occurrence is a permanent tombstone: a late offline
           // upsert must not revive it and let it count twice.
@@ -858,6 +865,27 @@ export async function POST(request: Request) {
           return;
         }
 
+        if (payload.recurringPaymentId && payload.recurringOccurrenceDate &&
+            payload.presetItemOrder == null && !existing) {
+          const skipId = recurringOccurrenceSkipId(payload.recurringPaymentId, payload.recurringOccurrenceDate);
+          const [claim] = await transaction.select().from(recurringOccurrenceSkips)
+            .where(and(eq(recurringOccurrenceSkips.userId, userId), eq(recurringOccurrenceSkips.id, skipId))).limit(1);
+          if (claim?.recordedPaymentIds?.length) {
+            // A stale client may attempt an old single-payment occurrence
+            // against a new preset run; preserve the winning run.
+            const rejectedAt = new Date(Math.max(Date.now(), Date.parse(payload.updatedAt) + 1));
+            const [tombstone] = await transaction.insert(payments).values({
+              id: payload.id, userId, amount: payload.amount, paymentMethodId: payload.paymentMethodId,
+              title: payload.title, isSecret: payload.isSecret ?? false, groupId: null,
+              categoryId: payload.categoryId ?? null,
+              recurringPaymentId: payload.recurringPaymentId, recurringOccurrenceDate: payload.recurringOccurrenceDate,
+              paidAt: date(payload.paidAt), createdAt: date(payload.createdAt),
+              updatedAt: rejectedAt, deletedAt: rejectedAt,
+            }).onConflictDoNothing().returning();
+            if (tombstone) staleChanges.push(paymentChange(tombstone));
+            return;
+          }
+        }
         const saved = await transaction
           .insert(payments)
           .values({
