@@ -16,7 +16,7 @@ import { defaultPaymentMethods } from "./default-payment-methods";
 import { paymentMethodDrafts, type PaymentMethodDraft } from "./payment-method-draft";
 import { comparePayments, normalizePayment } from "./payment";
 import { buildPresetPayments, resolvePresetItems, type ResolvedPresetItem } from "./payment-preset";
-import { defaultRecordingMode, isCivilDate, isRecurringFrequency, isRecurringSchedule, recurringOccurrenceSkipId, recurringPaymentId } from "./recurring";
+import { defaultRecordingMode, isCivilDate, isRecurringFrequency, isRecurringSchedule, occurrencesThrough, recurringOccurrenceSkipId, recurringPaymentId } from "./recurring";
 import { parseSyncPullResponse, parseSyncPushResponse } from "./sync";
 import type { PaymentExportData } from "./payment-export";
 
@@ -576,7 +576,7 @@ export function savePayment(payment: Payment) {
   if (Boolean(normalized.recurringPaymentId) !== Boolean(normalized.recurringOccurrenceDate)) {
     return Promise.reject(new Error("定期支払いの予定回IDと予定日は両方必要です。"));
   }
-  if (normalized.recurringPaymentId) {
+  if (normalized.recurringPaymentId && normalized.presetItemOrder == null) {
     try {
       if (normalized.id !== recurringPaymentId(normalized.recurringPaymentId, normalized.recurringOccurrenceDate!)) {
         return Promise.reject(new Error("定期支払いの予定回IDが一致しません。"));
@@ -770,6 +770,7 @@ export function saveRecurringPayment(rule: RecurringPayment, expectedUpdatedAt?:
         if (current && expectedUpdatedAt !== undefined && current.updatedAt !== expectedUpdatedAt) {
           throw new Error("別のタブでこのルールが変更されました。最新の内容を読み込んでから編集し直してください。");
         }
+        if (normalized.presetId && normalized.recordingMode !== "confirm") throw new Error("プリセットを使うルールは確認して記録してください。");
         store.put(normalized);
         addOutboxOperation(transaction, normalized.deletedAt ? "RECURRING_DELETE" : "RECURRING_UPSERT", normalized.id, normalized);
         complete(normalized);
@@ -833,6 +834,9 @@ export function setRecurringOccurrenceSkipped(ruleId: string, occurrenceDate: st
       const apply = () => {
         try {
           const current = request.result as RecurringOccurrenceSkip | undefined;
+          if (current?.recordedPaymentIds?.length) {
+            throw new Error("この予定回はプリセットから記録済みです。");
+          }
           if (!current && !isSkipped) {
             complete(undefined);
             return;
@@ -865,9 +869,9 @@ export function setRecurringOccurrenceSkipped(ruleId: string, occurrenceDate: st
         return;
       }
       // A recorded Payment is authoritative; never hide it with a stale skip.
-      const paymentRequest = transaction.objectStore("payments").get(recurringPaymentId(ruleId, occurrenceDate));
+      const paymentRequest = transaction.objectStore("payments").getAll();
       paymentRequest.onsuccess = () => {
-        if (paymentRequest.result) {
+        if ((paymentRequest.result as Payment[]).some((payment) => payment.recurringPaymentId === ruleId && payment.recurringOccurrenceDate === occurrenceDate)) {
           complete(undefined);
           return;
         }
@@ -1045,6 +1049,102 @@ export function executePaymentPreset({
     readAll<Payment>("payments", (values) => { existingPayments = values; });
   }).then((saved) => {
     notifyOutboxChanged();
+    saved.forEach((payment) => notifyLocalDataChanged({ kind: "payments", entityId: payment.id, source: "local" }));
+    return saved;
+  });
+}
+
+/**
+ * Confirm one scheduled preset occurrence atomically on this device.
+ * The marker and every Payment are appended to the Outbox in a single
+ * transaction; the server applies that ordered Push in one transaction too.
+ */
+export function executeRecurringPresetOccurrence({
+  rule, preset, items, occurrenceDate, paidAt, timestamp,
+}: {
+  rule: RecurringPayment;
+  preset: PaymentPreset;
+  items: ResolvedPresetItem[];
+  occurrenceDate: string;
+  paidAt: string;
+  timestamp: string;
+}) {
+  if (!isCivilDate(occurrenceDate) || rule.presetId !== preset.id || rule.recordingMode !== "confirm" ||
+    !occurrencesThrough(rule, occurrenceDate, occurrenceDate).includes(occurrenceDate)) {
+    return Promise.reject(new Error("この予定回にはプリセットを使えません。"));
+  }
+  return runWriteTransaction<Payment[]>([
+    "payments", "recurringPayments", "recurringOccurrenceSkips", "paymentPresets",
+    "paymentMethods", "groups", "categories", "outbox",
+  ], (transaction, complete, fail) => {
+    let remaining = 7;
+    let storedRule: RecurringPayment | undefined;
+    let storedPreset: PaymentPreset | undefined;
+    let marker: RecurringOccurrenceSkip | undefined;
+    let allPayments: Payment[] = [];
+    let methods: PaymentMethod[] = [];
+    let groups: Group[] = [];
+    let categories: Category[] = [];
+    const markerId = recurringOccurrenceSkipId(rule.id, occurrenceDate);
+    const read = <T>(request: IDBRequest<T>, callback: (value: T) => void) => {
+      request.onsuccess = () => {
+        try {
+          callback(request.result);
+          if (--remaining !== 0) return;
+          if (!storedRule || !storedRule.isActive || storedRule.deletedAt ||
+              storedRule.presetId !== preset.id || storedRule.recordingMode !== "confirm" ||
+              storedRule.updatedAt !== rule.updatedAt) {
+            throw new Error("定期ルールが変更されました。再読み込みしてください。");
+          }
+          if (!storedPreset || !storedPreset.isActive || storedPreset.deletedAt ||
+              storedPreset.updatedAt !== preset.updatedAt || storedPreset.statusUpdatedAt !== preset.statusUpdatedAt) {
+            throw new Error("プリセットが変更・停止されました。再読み込みしてください。");
+          }
+          if (marker?.isSkipped || marker?.recordedPaymentIds?.length ||
+              allPayments.some((payment) => payment.recurringPaymentId === rule.id && payment.recurringOccurrenceDate === occurrenceDate)) {
+            throw new Error("この予定回は記録済み、またはスキップ済みです。");
+          }
+          const overrides = Object.fromEntries(items.map((item) => [item.itemId, {
+            included: item.included, amount: item.amount,
+          }]));
+          const resolved = resolvePresetItems(storedPreset, { paymentMethods: methods, groups, categories }, overrides);
+          const payments = buildPresetPayments({
+            items: resolved, executionId: `scheduled-${rule.id}-${occurrenceDate}`,
+            paidAt, timestamp,
+          }).map((payment) => ({
+            ...payment, recurringPaymentId: rule.id, recurringOccurrenceDate: occurrenceDate,
+          }));
+          if (payments.some((payment) => payment.id.length > 200)) throw new Error("支払いIDが長すぎます。");
+          const record: RecurringOccurrenceSkip = {
+            id: markerId, recurringPaymentId: rule.id, occurrenceDate,
+            isSkipped: true, recordedPaymentIds: payments.map((payment) => payment.id),
+            createdAt: marker?.createdAt ?? timestamp,
+            updatedAt: marker ? nextTimestamp([marker]) : timestamp,
+            deletedAt: null,
+          };
+          transaction.objectStore("recurringOccurrenceSkips").put(record);
+          addOutboxOperation(transaction, "RECURRING_SKIP_UPSERT", markerId, record);
+          payments.forEach((payment) => {
+            transaction.objectStore("payments").put(payment);
+            addOutboxOperation(transaction, "PAYMENT_UPSERT", payment.id, payment);
+          });
+          complete(payments);
+        } catch (cause) {
+          fail(cause);
+        }
+      };
+      request.onerror = () => fail(request.error ?? new Error("予定回を読み込めませんでした。"));
+    };
+    read(transaction.objectStore("recurringPayments").get(rule.id), (value) => { storedRule = value as RecurringPayment | undefined; });
+    read(transaction.objectStore("paymentPresets").get(preset.id), (value) => { storedPreset = value as PaymentPreset | undefined; });
+    read(transaction.objectStore("recurringOccurrenceSkips").get(markerId), (value) => { marker = value as RecurringOccurrenceSkip | undefined; });
+    read(transaction.objectStore("payments").getAll(), (value) => { allPayments = value as Payment[]; });
+    read(transaction.objectStore("paymentMethods").getAll(), (value) => { methods = value as PaymentMethod[]; });
+    read(transaction.objectStore("groups").getAll(), (value) => { groups = value as Group[]; });
+    read(transaction.objectStore("categories").getAll(), (value) => { categories = value as Category[]; });
+  }).then((saved) => {
+    notifyOutboxChanged();
+    notifyLocalDataChanged({ kind: "recurringOccurrenceSkips", entityId: recurringOccurrenceSkipId(rule.id, occurrenceDate), source: "local" });
     saved.forEach((payment) => notifyLocalDataChanged({ kind: "payments", entityId: payment.id, source: "local" }));
     return saved;
   });
