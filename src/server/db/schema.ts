@@ -206,6 +206,7 @@ export const recurringPayments = pgTable(
     amount: integer("amount"),
     amountType: recurringAmountType("amount_type").notNull(),
     recordingMode: recurringRecordingMode("recording_mode").notNull().default("automatic"),
+    presetId: text("preset_id"),
     paymentMethodId: text("payment_method_id").notNull(),
     groupId: text("group_id"),
     categoryId: text("category_id"),
@@ -246,6 +247,7 @@ export const recurringPayments = pgTable(
     check("recurring_payments_name_not_blank", sql`length(btrim(${table.name})) > 0`),
     check("recurring_payments_amount_valid", sql`(${table.amountType} = 'fixed' AND ${table.amount} > 0) OR (${table.amountType} = 'variable' AND (${table.amount} IS NULL OR ${table.amount} > 0))`),
     check("recurring_payments_recording_mode_valid", sql`${table.amountType} = 'fixed' OR ${table.recordingMode} = 'confirm'`),
+    check("recurring_preset_confirm_only", sql`${table.presetId} IS NULL OR ${table.recordingMode} = 'confirm'`),
     check("recurring_payments_schedule_interval_valid", sql`${table.schedule} IS NULL OR (
       jsonb_typeof(${table.schedule}) = 'object'
       AND ${table.schedule} ? 'interval'
@@ -264,6 +266,7 @@ export const recurringOccurrenceSkips = pgTable(
     recurringPaymentId: text("recurring_payment_id").notNull(),
     occurrenceDate: date("occurrence_date", { mode: "string" }).notNull(),
     isSkipped: boolean("is_skipped").notNull().default(true),
+    recordedPaymentIds: jsonb("recorded_payment_ids").$type<string[]>(),
     ...timestampColumns,
     syncVersion: syncVersionColumn(),
   },
@@ -282,6 +285,7 @@ export const recurringOccurrenceSkips = pgTable(
     uniqueIndex("recurring_occurrence_skips_occurrence_uq").on(table.userId, table.recurringPaymentId, table.occurrenceDate),
     index("recurring_occurrence_skips_user_updated_at_idx").on(table.userId, table.updatedAt, table.id),
     index("recurring_occurrence_skips_user_sync_version_idx").on(table.userId, table.syncVersion),
+    check("recurring_recorded_payment_ids_valid", sql`${table.recordedPaymentIds} IS NULL OR (jsonb_typeof(${table.recordedPaymentIds}) = 'array' AND jsonb_array_length(${table.recordedPaymentIds}) BETWEEN 1 AND 30 AND ${table.isSkipped} = true)`),
   ],
 );
 
@@ -335,7 +339,7 @@ export const payments = pgTable(
     index("payments_user_sync_version_idx").on(table.userId, table.syncVersion),
     index("payments_group_paid_at_idx").on(table.groupId, table.paidAt),
     index("payments_user_category_paid_at_idx").on(table.userId, table.categoryId, table.paidAt),
-    uniqueIndex("payments_user_recurring_occurrence_uq").on(table.userId, table.recurringPaymentId, table.recurringOccurrenceDate),
+    uniqueIndex("payments_user_recurring_occurrence_uq").on(table.userId, table.recurringPaymentId, table.recurringOccurrenceDate).where(sql`${table.presetItemOrder} IS NULL`),
     check("payments_preset_item_order_nonnegative", sql`${table.presetItemOrder} >= 0`),
     check("payments_recurring_occurrence_pair", sql`(${table.recurringPaymentId} IS NULL) = (${table.recurringOccurrenceDate} IS NULL)`),
     check("payments_amount_positive", sql`${table.amount} > 0`),
