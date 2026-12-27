@@ -149,6 +149,7 @@ function parseRecurringPayment(value: unknown, index: number): RecurringPayment 
     amount,
     amountType: value.amountType,
     recordingMode,
+    ...(value.presetId === undefined ? {} : { presetId: nullableId(value, "presetId", `${label}.presetId`, 200) }),
     paymentMethodId: requiredString(value, "paymentMethodId", `${label}.paymentMethodId`, 200),
     groupId: nullableId(value, "groupId", `${label}.groupId`, 200),
     categoryId: nullableId(value, "categoryId", `${label}.categoryId`, 200),
@@ -209,11 +210,14 @@ function parseRecurringOccurrenceSkip(value: unknown, index: number): RecurringO
   const expectedId = recurringOccurrenceSkipId(recurringPaymentId, occurrenceDate);
   if (value.id !== expectedId) throw new Error(`${label}.idが予定回IDと一致しません。`);
   if (typeof value.isSkipped !== "boolean") throw new Error(`${label}.isSkippedが正しくありません。`);
+  const ids = value.recordedPaymentIds;
+  if (ids != null && (!Array.isArray(ids) || ids.length < 1 || ids.length > MAX_PRESET_ITEMS || ids.some((id) => typeof id !== "string" || !id.startsWith("preset:scheduled-") || id.length > 200) || new Set(ids).size !== ids.length || value.isSkipped !== true)) throw new Error("予定回の記録済み明細IDが正しくありません。");
   return {
     id: expectedId,
     recurringPaymentId,
     occurrenceDate,
     isSkipped: value.isSkipped,
+    ...(ids === undefined ? {} : { recordedPaymentIds: ids as string[] | null }),
     createdAt: timestamp(value, "createdAt", `${label}.createdAt`),
     updatedAt: timestamp(value, "updatedAt", `${label}.updatedAt`),
     deletedAt: nullableTimestamp(value, "deletedAt", `${label}.deletedAt`),
@@ -412,8 +416,8 @@ export function parsePaymentBackup(value: unknown): PaymentImportParseResult {
       if (payment.recurringPaymentId) {
         if (!recurringPaymentIds.has(payment.recurringPaymentId)) throw new Error(`payments[${index}]のrecurringPaymentIdが存在しません。`);
         const key = `${payment.recurringPaymentId}:${payment.recurringOccurrenceDate}`;
-        if (occurrenceKeys.has(key)) throw new Error(`payments[${index}]の定期支払い予定回が重複しています。`);
-        occurrenceKeys.add(key);
+        if (payment.presetItemOrder == null && occurrenceKeys.has(key)) throw new Error(`payments[${index}]の定期支払い予定回が重複しています。`);
+        if (payment.presetItemOrder == null) occurrenceKeys.add(key);
       }
     });
     if (settings?.currentGroupId && !groupIds.has(settings.currentGroupId)) throw new Error("settings.currentGroupIdが存在しません。");
