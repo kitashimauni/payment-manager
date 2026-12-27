@@ -369,7 +369,7 @@ export function parsePaymentBackup(value: unknown): PaymentImportParseResult {
     const recurringPayments = schemaVersion >= 3 ? arrayValue(value, "recurringPayments", "recurringPayments").map(parseRecurringPayment) : [];
     const recurringOccurrenceSkips = schemaVersion >= 4 && hasOwn(value, "recurringOccurrenceSkips")
       ? arrayValue(value, "recurringOccurrenceSkips", "recurringOccurrenceSkips").map(parseRecurringOccurrenceSkip).map((skip) => (
-        skip.isSkipped && payments.some((payment) => payment.id === `recurring:${skip.recurringPaymentId}:${skip.occurrenceDate}`)
+        skip.isSkipped && !skip.recordedPaymentIds?.length && payments.some((payment) => payment.id === `recurring:${skip.recurringPaymentId}:${skip.occurrenceDate}`)
           ? { ...skip, isSkipped: false }
           : skip
       ))
