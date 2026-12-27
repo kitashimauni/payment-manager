@@ -366,9 +366,11 @@ function mergeImportedPreset(incoming: PaymentPreset, current: PaymentPreset | u
 // Older backups and peers cannot explicitly reset the schedule. Current
 // clients send interval 1 to restore start-date based repetition.
 function withPreviousSchedule(rule: RecurringPayment, previous?: RecurringPayment): RecurringPayment {
-  return !rule.schedule && previous?.schedule && previous.frequency === rule.frequency
+  const withSchedule = !rule.schedule && previous?.schedule && previous.frequency === rule.frequency
     ? { ...rule, schedule: previous.schedule }
     : rule;
+  return withSchedule.presetId === undefined && previous?.presetId
+    ? { ...withSchedule, presetId: previous.presetId } : withSchedule;
 }
 
 export function importPaymentBackup(data: PaymentExportData) {
@@ -733,7 +735,7 @@ export function saveCategory(category: Category) {
 
 /** Archived rules remain synced; previous occurrence links are never erased. */
 function normalizeRecurringPayment(rule: RecurringPayment): RecurringPayment {
-  const recordingMode = rule.recordingMode === "automatic" || rule.recordingMode === "confirm"
+  const recordingMode = rule.presetId ? "confirm" : rule.recordingMode === "automatic" || rule.recordingMode === "confirm"
     ? rule.recordingMode
     : defaultRecordingMode(rule.amountType);
   return rule.amountType === "variable"
@@ -872,7 +874,8 @@ export function setRecurringOccurrenceSkipped(ruleId: string, occurrenceDate: st
       const paymentRequest = transaction.objectStore("payments").getAll();
       paymentRequest.onsuccess = () => {
         if ((paymentRequest.result as Payment[]).some((payment) => payment.recurringPaymentId === ruleId && payment.recurringOccurrenceDate === occurrenceDate)) {
-          complete(undefined);
+          fail(new Error("この予定回はすでに記録済みです。"));
+          return;
           return;
         }
         apply();
@@ -1807,12 +1810,31 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
             const recurringTombstone = (change.type === "PAYMENT_DELETE") &&
               Boolean((remote.value as Payment).recurringPaymentId && (remote.value as Payment).deletedAt);
             const hasPendingLocalChange = pendingKeys.has(key);
+            if (change.type === "RECURRING_SKIP_UPSERT") {
+              const previous = previousEntity as RecurringOccurrenceSkip | undefined;
+              const marker = remote.value as RecurringOccurrenceSkip;
+              // The server's first recorded-or-skipped claim wins. Remove a
+              // losing offline run only after its Outbox was acknowledged.
+              if (!pendingKeys.has(key) && previous?.recordedPaymentIds?.length &&
+                  (marker.recordedPaymentIds?.join("\u0000") !== previous.recordedPaymentIds.join("\u0000"))) {
+                const accepted = new Set(marker.recordedPaymentIds ?? []);
+                payments.filter((payment) => payment.recurringPaymentId === marker.recurringPaymentId &&
+                  payment.recurringOccurrenceDate === marker.occurrenceDate &&
+                  payment.id.startsWith("preset:scheduled-") && !accepted.has(payment.id)).forEach((payment) => {
+                  transaction.objectStore("payments").delete(payment.id);
+                  localByKey.delete(`payment:${payment.id}`);
+                  applied.push({ kind: "payments", entityId: payment.id, source: "remote" });
+                });
+              }
+            }
             // A locally seeded default is a placeholder, not a real edit. Once
             // a server row replaces it (or the user edits it), provenance is gone
             // and subsequent merges use ordinary LWW. Never infer this for legacy rows.
             const replaceDefaultSeed = change.type === "PAYMENT_METHOD_UPSERT" &&
               !hasPendingLocalChange && isUntouchedDefaultSeed(previousEntity as StoredPaymentMethod | undefined);
-            if (!recurringTombstone && !replaceDefaultSeed &&
+            const authoritativeOccurrence = change.type === "RECURRING_SKIP_UPSERT" &&
+              !hasPendingLocalChange && Boolean((previousEntity as RecurringOccurrenceSkip | undefined)?.recordedPaymentIds?.length);
+            if (!recurringTombstone && !replaceDefaultSeed && !authoritativeOccurrence &&
               !shouldApplyRemote(previousEntity, remote.value, hasPendingLocalChange)) {
               continue;
             }
