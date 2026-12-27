@@ -127,7 +127,7 @@ integrationDescribe("authenticated sync push", () => {
     const accepted = await database.select().from(tables.payments).where(and(
       eq(tables.payments.userId, userId), eq(tables.payments.recurringPaymentId, ruleId)));
     expect(accepted).toHaveLength(2);
-    expect(accepted.map((payment) => payment.presetItemOrder)).toEqual([0, 1]);
+    expect(accepted.map((payment) => payment.presetItemOrder).sort()).toEqual([0, 1]);
     const [claim] = await database.select().from(tables.recurringOccurrenceSkips)
       .where(and(eq(tables.recurringOccurrenceSkips.userId, userId), eq(tables.recurringOccurrenceSkips.id, markerId)));
     expect(claim.recordedPaymentIds).toEqual(firstIds);
@@ -158,7 +158,7 @@ integrationDescribe("authenticated sync push", () => {
     ]));
     const rows = await database.select().from(tables.payments)
       .where(and(eq(tables.payments.userId, userId), eq(tables.payments.recurringPaymentId, ruleId)));
-    expect(rows.filter((row) => !row.deletedAt).map((row) => row.id)).toEqual(firstIds);
+    expect(rows.filter((row) => !row.deletedAt).map((row) => row.id).sort()).toEqual([...firstIds].sort());
     expect(rows.find((row) => row.id === firstIds[0])?.amount).toBe(180);
     expect(rows.find((row) => row.id === extraId)?.deletedAt).not.toBeNull();
   });
