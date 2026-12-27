@@ -727,7 +727,9 @@ export async function POST(request: Request) {
           })
           .onConflictDoUpdate({
             target: [recurringOccurrenceSkips.userId, recurringOccurrenceSkips.id],
-            where: sql`${recurringOccurrenceSkips.updatedAt} <= excluded.updated_at`,
+            // A first confirmed run is a durable claim, not an LWW edit to
+            // the earlier unskip toggle. Device clocks may differ.
+            ...(ids ? {} : { where: sql`${recurringOccurrenceSkips.updatedAt} <= excluded.updated_at` }),
             set: {
               isSkipped, recordedPaymentIds: ids,
               updatedAt: date(payload.updatedAt),
