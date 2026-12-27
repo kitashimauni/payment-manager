@@ -69,6 +69,13 @@ describe("scheduled preset occurrence", () => {
     })).rejects.toThrow("記録済み");
     await expect(db.setRecurringOccurrenceSkipped(ruleId, day, false)).rejects.toThrow("記録済み");
     expect(await db.listPayments()).toHaveLength(3);
+    // Editing a recorded line must not clear the marker; otherwise the
+    // occurrence would become pending again or break the server constraint.
+    await db.savePayment({ ...recorded[0], amount: 900, updatedAt: "2026-12-25T12:00:00.000Z" });
+    expect(await db.getRecurringOccurrenceSkip(recurringOccurrenceSkipId(ruleId, day))).toMatchObject({
+      isSkipped: true, recordedPaymentIds: recorded.map((payment) => payment.id),
+    });
+    expect((await db.listPayments()).find((payment) => payment.id === recorded[0].id)?.amount).toBe(900);
   });
 
   it("does not record a skipped occurrence or partially persist an invalid preset run", async () => {
