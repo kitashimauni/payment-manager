@@ -347,6 +347,67 @@ function parseSettings(value: unknown): UserSettings | null {
   };
 }
 
+/**
+ * A preset occurrence is a single historical execution, even though its
+ * marker and payments are stored as separate entities. Verify the whole
+ * claim before restoring it. Old builds could export rejected provisional
+ * rows as tombstones; these unclaimed rows are not recorded history.
+ */
+export function validateRecurringPresetBackup(data: PaymentExportData): Set<string> {
+  const markers = data.recurringOccurrenceSkips ?? [];
+  const rules = new Map((data.recurringPayments ?? []).map((rule) => [rule.id, rule]));
+  const presets = new Set((data.paymentPresets ?? []).map((preset) => preset.id));
+  const payments = new Map(data.payments.map((payment) => [payment.id, payment]));
+  const markerById = new Map(markers.map((marker) => [marker.id, marker]));
+  const ignored = new Set<string>();
+
+  for (const rule of rules.values()) {
+    if (rule.presetId && (!presets.has(rule.presetId) || rule.recordingMode !== "confirm")) {
+      throw new Error("定期支払いのプリセット参照が正しくありません。");
+    }
+  }
+  for (const marker of markers) {
+    if (marker.recordedPaymentIds == null) continue;
+    const ids = marker.recordedPaymentIds;
+    if (!marker.isSkipped || marker.deletedAt !== null || !rules.has(marker.recurringPaymentId) ||
+        marker.id !== recurringOccurrenceSkipId(marker.recurringPaymentId, marker.occurrenceDate) ||
+        !Array.isArray(ids) || ids.length < 1 || ids.length > MAX_PRESET_ITEMS || new Set(ids).size !== ids.length) {
+      throw new Error("予定回の記録済み明細IDが正しくありません。");
+    }
+    const prefix = `preset:scheduled-${marker.recurringPaymentId}-${marker.occurrenceDate}:`;
+    let previousOrder = -1;
+    let recordedAt: number | undefined;
+    for (const id of ids) {
+      const payment = payments.get(id);
+      if (!id.startsWith(prefix) || id.length <= prefix.length || !payment ||
+          payment.recurringPaymentId !== marker.recurringPaymentId || payment.recurringOccurrenceDate !== marker.occurrenceDate ||
+          payment.presetItemOrder == null || !Number.isInteger(payment.presetItemOrder) ||
+          payment.presetItemOrder >= MAX_PRESET_ITEMS || payment.presetItemOrder <= previousOrder ||
+          !Number.isFinite(Date.parse(payment.createdAt)) ||
+          (recordedAt !== undefined && recordedAt !== Date.parse(payment.createdAt))) {
+        throw new Error("予定回の記録済み明細が不足しているか不正です。");
+      }
+      previousOrder = payment.presetItemOrder;
+      recordedAt = Date.parse(payment.createdAt);
+    }
+  }
+  for (const payment of data.payments) {
+    if (!payment.recurringPaymentId || !payment.recurringOccurrenceDate) {
+      if (payment.id.startsWith("preset:scheduled-")) throw new Error("予定回のプリセット明細の参照が不正です。");
+      continue;
+    }
+    const marker = markerById.get(recurringOccurrenceSkipId(payment.recurringPaymentId, payment.recurringOccurrenceDate));
+    const ids = marker?.recordedPaymentIds;
+    const scheduled = payment.id.startsWith("preset:scheduled-") || payment.presetItemOrder != null;
+    if ((ids?.length && !ids.includes(payment.id)) || (scheduled && !ids?.includes(payment.id))) {
+      if (payment.deletedAt) ignored.add(payment.id);
+      else throw new Error("予定回に属さないプリセット明細があります。");
+    }
+  }
+
+  return ignored;
+}
+
 export function parsePaymentBackup(value: unknown): PaymentImportParseResult {
   try {
     if (!isRecord(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3 && value.schemaVersion !== 4 && value.schemaVersion !== 5)) throw new Error("対応していないバックアップ形式です。");
@@ -422,7 +483,9 @@ export function parsePaymentBackup(value: unknown): PaymentImportParseResult {
     });
     if (settings?.currentGroupId && !groupIds.has(settings.currentGroupId)) throw new Error("settings.currentGroupIdが存在しません。");
 
-    return { ok: true, data: { schemaVersion: 5, exportedAt, payments, groups, categories, recurringPayments, recurringOccurrenceSkips, paymentPresets, paymentMethods, settings } };
+    const data: PaymentExportData = { schemaVersion: 5, exportedAt, payments, groups, categories, recurringPayments, recurringOccurrenceSkips, paymentPresets, paymentMethods, settings };
+    validateRecurringPresetBackup(data);
+    return { ok: true, data };
   } catch (cause) {
     return { ok: false, error: cause instanceof Error ? cause.message : "バックアップの内容を確認できません。" };
   }

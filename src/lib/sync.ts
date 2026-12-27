@@ -200,7 +200,7 @@ function recurringSkipChange(entityId: string, value: unknown): SyncChange {
   }
   const ids = payload.recordedPaymentIds;
   if (ids != null && (!Array.isArray(ids) || ids.length < 1 || ids.length > MAX_PRESET_ITEMS ||
-    ids.some((id) => typeof id !== "string" || !id.startsWith("preset:scheduled-") || id.length > 200) || new Set(ids).size !== ids.length || payload.isSkipped !== true)) {
+    ids.some((id) => typeof id !== "string" || !id.startsWith(`preset:scheduled-${recurringPaymentId}-${occurrenceDate}:`) || id.length > 200) || new Set(ids).size !== ids.length || payload.isSkipped !== true)) {
     throw new SyncResponseValidationError("Invalid change.payload.recordedPaymentIds");
   }
   return {
@@ -351,8 +351,15 @@ export function parseSyncPushResponse(value: unknown): SyncPushResponse {
   const body = record(value, "sync push response");
   if (!Array.isArray(body.accepted)) throw new SyncResponseValidationError("accepted must be an array");
   const accepted = body.accepted.map((entry, index) => stringValue(entry, `accepted[${index}]`));
+  const rejected = body.rejectedPaymentIds;
+  if (rejected !== undefined && (!Array.isArray(rejected) ||
+    rejected.some((id) => typeof id !== "string" || !id.length || id.length > 200) ||
+    new Set(rejected).size !== rejected.length)) {
+    throw new SyncResponseValidationError("rejectedPaymentIds must contain unique payment IDs");
+  }
   return {
     accepted,
     changes: parseChanges(body.changes),
+    ...(rejected === undefined ? {} : { rejectedPaymentIds: rejected as string[] }),
   };
 }

@@ -95,7 +95,7 @@ function recurringRecord(row: typeof recurringPayments.$inferSelect): PullRecord
         amount: row.amount,
         amountType: row.amountType,
         recordingMode: row.recordingMode,
-        ...(row.presetId === null ? {} : { presetId: row.presetId }),
+        presetId: row.presetId,
         paymentMethodId: row.paymentMethodId,
         groupId: row.groupId,
         categoryId: row.categoryId,

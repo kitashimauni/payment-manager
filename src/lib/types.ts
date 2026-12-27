@@ -183,6 +183,8 @@ export type SyncPullResponse = {
 export type SyncPushResponse = {
   accepted: string[];
   changes: SyncChange[];
+  /** Provisional lines rejected before recording; not ledger tombstones. */
+  rejectedPaymentIds?: string[];
 };
 
 export type SyncState = {

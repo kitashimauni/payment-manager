@@ -19,6 +19,7 @@ import { buildPresetPayments, resolvePresetItems, type ResolvedPresetItem } from
 import { defaultRecordingMode, isCivilDate, isRecurringFrequency, isRecurringSchedule, occurrencesThrough, recurringOccurrenceSkipId, recurringPaymentId } from "./recurring";
 import { parseSyncPullResponse, parseSyncPushResponse } from "./sync";
 import type { PaymentExportData } from "./payment-export";
+import { validateRecurringPresetBackup } from "./payment-import";
 
 const DB_NAME = "payment-manager-local";
 const DB_VERSION = 5;
@@ -369,11 +370,96 @@ function withPreviousSchedule(rule: RecurringPayment, previous?: RecurringPaymen
   const withSchedule = !rule.schedule && previous?.schedule && previous.frequency === rule.frequency
     ? { ...rule, schedule: previous.schedule }
     : rule;
-  return withSchedule.presetId === undefined && previous?.presetId
+  return withSchedule.presetId === undefined && previous?.presetId && withSchedule.recordingMode === "confirm"
     ? { ...withSchedule, presetId: previous.presetId } : withSchedule;
 }
 
+function paymentOccurrenceKey(payment: Payment) {
+  return payment.recurringPaymentId && payment.recurringOccurrenceDate
+    ? recurringOccurrenceSkipId(payment.recurringPaymentId, payment.recurringOccurrenceDate)
+    : undefined;
+}
+
+/** Choose occurrence ownership before importing any marker or payment. */
+function planOccurrenceImport(
+  data: PaymentExportData, localMarkers: RecurringOccurrenceSkip[], localPayments: Payment[],
+  ignoredPaymentIds: Set<string>,
+) {
+  const markers = new Map(localMarkers.map((marker) => [marker.id, marker]));
+  const incomingMarkers = new Map((data.recurringOccurrenceSkips ?? []).map((marker) => [marker.id, marker]));
+  const byOccurrence = (payments: Payment[]) => {
+    const grouped = new Map<string, Payment[]>();
+    for (const payment of payments) {
+      const key = paymentOccurrenceKey(payment);
+      if (key) grouped.set(key, [...(grouped.get(key) ?? []), payment]);
+    }
+    return grouped;
+  };
+  const current = byOccurrence(localPayments);
+  const incoming = byOccurrence(data.payments);
+  const localById = new Map(localPayments.map((payment) => [payment.id, payment]));
+  const blockedMarkers = new Set<string>();
+  const blockedPayments = new Set(ignoredPaymentIds);
+  const forcedMarkers = new Set<string>();
+  const forcedPayments = new Set<string>();
+  const discardLocalPayments = new Set<string>();
+
+  for (const key of new Set([...incomingMarkers.keys(), ...incoming.keys()])) {
+    const localMarker = markers.get(key);
+    const localIds = localMarker?.recordedPaymentIds;
+    const incomingIds = incomingMarkers.get(key)?.recordedPaymentIds;
+    const localLines = current.get(key) ?? [];
+    const incomingLines = incoming.get(key) ?? [];
+
+    if (localIds?.length) {
+      // The first complete local claim owns the occurrence. Deterministic
+      // item IDs alone cannot distinguish a competing execution from edits.
+      blockedMarkers.add(key);
+      const sameRun = incomingIds?.length === localIds.length &&
+        localIds.every((id, index) => incomingIds[index] === id) &&
+        incomingLines.filter((line) => localIds.includes(line.id)).every((line) => {
+          const previous = localById.get(line.id);
+          return !previous || (paymentOccurrenceKey(previous) === key &&
+            Date.parse(previous.createdAt) === Date.parse(line.createdAt) &&
+            previous.presetItemOrder === line.presetItemOrder);
+        });
+      for (const line of incomingLines) {
+        if (!sameRun || !localIds.includes(line.id)) blockedPayments.add(line.id);
+      }
+      localLines.filter((line) => !localIds.includes(line.id))
+        .forEach((line) => discardLocalPayments.add(line.id));
+    } else if (incomingIds?.length) {
+      const hasSinglePayment = localLines.some((line) => line.presetItemOrder == null &&
+        !line.id.startsWith("preset:scheduled-"));
+      if (localMarker?.isSkipped || hasSinglePayment) {
+        blockedMarkers.add(key);
+        incomingLines.forEach((line) => blockedPayments.add(line.id));
+      } else {
+        // Unskip is not a recorded claim; accept a whole incoming execution.
+        forcedMarkers.add(key);
+        incomingIds.forEach((id) => {
+          const existing = localById.get(id);
+          if (existing && paymentOccurrenceKey(existing) !== key) throw new Error("予定回の支払いIDが他の記録と重複しています。");
+          forcedPayments.add(id);
+        });
+      }
+      // Remove legacy unclaimed provisional rows, never a genuine single
+      // payment or the recorded lines belonging to a retained claim.
+      localLines.filter((line) => line.id.startsWith("preset:scheduled-"))
+        .forEach((line) => discardLocalPayments.add(line.id));
+    }
+  }
+
+  return { blockedMarkers, blockedPayments, forcedMarkers, forcedPayments, discardLocalPayments };
+}
+
 export function importPaymentBackup(data: PaymentExportData) {
+  let ignoredPaymentIds: Set<string>;
+  try {
+    ignoredPaymentIds = validateRecurringPresetBackup(data);
+  } catch (cause) {
+    return Promise.reject(cause);
+  }
   const changes: LocalDataChange[] = [];
   return runWriteTransaction<PaymentImportResult>(["groups", "categories", "paymentMethods", "recurringPayments", "recurringOccurrenceSkips", "paymentPresets", "payments", "settings", "outbox"], (transaction, complete, fail) => {
     let applied = 0;
@@ -426,7 +512,7 @@ export function importPaymentBackup(data: PaymentExportData) {
         try {
           const paymentIds = new Set(importedPayments.map((payment) => payment.id));
           skips
-            .filter((skip) => skip.isSkipped && paymentIds.has(`recurring:${skip.recurringPaymentId}:${skip.occurrenceDate}`))
+            .filter((skip) => skip.isSkipped && !skip.recordedPaymentIds?.length && paymentIds.has(`recurring:${skip.recurringPaymentId}:${skip.occurrenceDate}`))
             .forEach((skip) => {
               const updated = { ...skip, isSkipped: false, updatedAt: nextTimestamp([skip]) };
               transaction.objectStore("recurringOccurrenceSkips").put(updated);
@@ -443,69 +529,111 @@ export function importPaymentBackup(data: PaymentExportData) {
       paymentsRequest.onsuccess = () => { importedPayments = paymentsRequest.result as Payment[]; finishRead(); };
       paymentsRequest.onerror = () => fail(paymentsRequest.error ?? new Error("Payment lookup failed"));
     };
-    if (requests.length === 0) return finishAll();
     const finishRequest = () => {
       pending -= 1;
       if (pending === 0) finishAll();
     };
 
-    requests.forEach(({ storeName, value, upsert, deleted }) => {
-      const request = transaction.objectStore(storeName).get(value.id);
-      request.onsuccess = () => {
-        try {
-          const current = request.result as typeof value | undefined;
-          if (storeName === "groups") {
-            const merged = mergeImportedGroup(value as Group, current as Group | undefined);
-            if (!merged) {
-              skipped += 1;
-              finishRequest();
-              return;
-            }
-            transaction.objectStore(storeName).put(merged);
-            addOutboxOperation(transaction, merged.deletedAt ? deleted : upsert, merged.id, merged);
-            changes.push({ kind: storeName, entityId: merged.id, source: "local" });
-            applied += 1;
-            finishRequest();
-            return;
-          }
-          if (storeName === "paymentPresets") {
-            const merged = mergeImportedPreset(value as PaymentPreset, current as PaymentPreset | undefined);
-            if (!merged) {
-              skipped += 1;
-              finishRequest();
-              return;
-            }
-            transaction.objectStore(storeName).put(merged);
-            addOutboxOperation(transaction, merged.deletedAt ? deleted : upsert, merged.id, merged);
-            changes.push({ kind: storeName, entityId: merged.id, source: "local" });
-            applied += 1;
-            finishRequest();
-            return;
-          }
-          if (!isNewerImport(value, current)) {
+    const startRequests = () => {
+      try {
+        const plan = planOccurrenceImport(data, localMarkers, localPayments, ignoredPaymentIds);
+        for (const id of plan.discardLocalPayments) {
+          transaction.objectStore("payments").delete(id);
+          changes.push({ kind: "payments", entityId: id, source: "local" });
+        }
+        for (const entry of localOutbox) {
+          if ((entry.type === "PAYMENT_UPSERT" || entry.type === "PAYMENT_DELETE") &&
+              plan.discardLocalPayments.has(entry.entityId)) transaction.objectStore("outbox").delete(entry.id);
+        }
+        if (requests.length === 0) return finishAll();
+        requests.forEach(({ storeName, value, upsert, deleted }) => {
+          if ((storeName === "recurringOccurrenceSkips" && plan.blockedMarkers.has(value.id)) ||
+              (storeName === "payments" && plan.blockedPayments.has(value.id))) {
             skipped += 1;
             finishRequest();
             return;
           }
+          const request = transaction.objectStore(storeName).get(value.id);
+          request.onsuccess = () => {
+            try {
+              const current = request.result as typeof value | undefined;
+              if (storeName === "groups") {
+                const merged = mergeImportedGroup(value as Group, current as Group | undefined);
+                if (!merged) {
+                  skipped += 1;
+                  finishRequest();
+                  return;
+                }
+                transaction.objectStore(storeName).put(merged);
+                addOutboxOperation(transaction, merged.deletedAt ? deleted : upsert, merged.id, merged);
+                changes.push({ kind: storeName, entityId: merged.id, source: "local" });
+                applied += 1;
+                finishRequest();
+                return;
+              }
+              if (storeName === "paymentPresets") {
+                const merged = mergeImportedPreset(value as PaymentPreset, current as PaymentPreset | undefined);
+                if (!merged) {
+                  skipped += 1;
+                  finishRequest();
+                  return;
+                }
+                transaction.objectStore(storeName).put(merged);
+                addOutboxOperation(transaction, merged.deletedAt ? deleted : upsert, merged.id, merged);
+                changes.push({ kind: storeName, entityId: merged.id, source: "local" });
+                applied += 1;
+                finishRequest();
+                return;
+              }
+              const forcedMarker = storeName === "recurringOccurrenceSkips" && plan.forcedMarkers.has(value.id);
+              const forcedPayment = storeName === "payments" && plan.forcedPayments.has(value.id);
+              const recordedLine = storeName === "payments" && (value as Payment).id.startsWith("preset:scheduled-");
+              const existingPayment = current as Payment | undefined;
+              const deletedRecordedLine = recordedLine && Boolean(existingPayment?.deletedAt) && !(value as Payment).deletedAt;
+              const genuineDelete = recordedLine && Boolean((value as Payment).deletedAt) && !existingPayment?.deletedAt;
+              if (deletedRecordedLine || (!forcedMarker && !forcedPayment && !genuineDelete && !isNewerImport(value, current))) {
+                skipped += 1;
+                finishRequest();
+                return;
+              }
 
-          const savedOrder = storeName === "payments" ? (current as Payment | undefined)?.presetItemOrder : null;
-          const incoming = storeName === "recurringPayments"
-            ? withPreviousSchedule(value, current as RecurringPayment | undefined)
-            : storeName === "recurringOccurrenceSkips" && (current as RecurringOccurrenceSkip | undefined)?.recordedPaymentIds?.length
-              ? { ...value, isSkipped: true, recordedPaymentIds: (current as RecurringOccurrenceSkip).recordedPaymentIds }
-              : savedOrder == null ? value : { ...value, presetItemOrder: savedOrder };
-          transaction.objectStore(storeName).put(incoming);
-          const operation = "deletedAt" in incoming && incoming.deletedAt && deleted ? deleted : upsert;
-          addOutboxOperation(transaction, operation, incoming.id, incoming);
-          changes.push({ kind: storeName, entityId: value.id, source: "local" });
-          applied += 1;
-          finishRequest();
-        } catch (cause) {
-          fail(cause);
-        }
+              const savedOrder = storeName === "payments" ? (current as Payment | undefined)?.presetItemOrder : null;
+              const incoming = storeName === "recurringPayments"
+                ? withPreviousSchedule(value, current as RecurringPayment | undefined)
+                : forcedMarker && current && !isNewerImport(value, current)
+                  ? { ...value, updatedAt: nextTimestamp([current]) }
+                  : savedOrder == null ? value : { ...value, presetItemOrder: savedOrder };
+              transaction.objectStore(storeName).put(incoming);
+              const operation = "deletedAt" in incoming && incoming.deletedAt && deleted ? deleted : upsert;
+              addOutboxOperation(transaction, operation, incoming.id, incoming);
+              changes.push({ kind: storeName, entityId: value.id, source: "local" });
+              applied += 1;
+              finishRequest();
+            } catch (cause) {
+              fail(cause);
+            }
+          };
+          request.onerror = () => fail(request.error ?? new Error("Import lookup failed"));
+        });
+      } catch (cause) {
+        fail(cause);
+      }
+    };
+
+    let localMarkers: RecurringOccurrenceSkip[] = [];
+    let localPayments: Payment[] = [];
+    let localOutbox: OutboxEntry[] = [];
+    let pendingReads = 3;
+    const read = <T>(request: IDBRequest<T>, collect: (value: T) => void) => {
+      request.onsuccess = () => {
+        collect(request.result);
+        if (--pendingReads === 0) startRequests();
       };
-      request.onerror = () => fail(request.error ?? new Error("Import lookup failed"));
-    });
+      request.onerror = () => fail(request.error ?? new Error("Import occurrence lookup failed"));
+    };
+    read(transaction.objectStore("recurringOccurrenceSkips").getAll(), (value) => { localMarkers = value as RecurringOccurrenceSkip[]; });
+    read(transaction.objectStore("payments").getAll(), (value) => { localPayments = value as Payment[]; });
+    read(transaction.objectStore("outbox").getAll(), (value) => { localOutbox = value as OutboxEntry[]; });
   }).then((result) => {
     if (changes.length > 0) {
       notifyOutboxChanged();
@@ -615,6 +743,12 @@ export function savePayment(payment: Payment) {
         skipRequest.onsuccess = () => {
           try {
             const skip = skipRequest.result as RecurringOccurrenceSkip | undefined;
+            if (skip?.recordedPaymentIds?.length && !skip.recordedPaymentIds.includes(normalized.id)) {
+              throw new Error("この予定回はプリセットから記録済みです。");
+            }
+            if (normalized.presetItemOrder != null && !skip?.recordedPaymentIds?.includes(normalized.id)) {
+              throw new Error("予定回のプリセット明細は一括で記録してください。");
+            }
             if (skip?.isSkipped && !skip.recordedPaymentIds?.length) {
               const updated = { ...skip, isSkipped: false, updatedAt: nextTimestamp([skip]), deletedAt: null };
               transaction.objectStore("recurringOccurrenceSkips").put(updated);
@@ -1746,7 +1880,10 @@ function shouldApplyRemote(local: LocalSyncEntity | undefined, remote: LocalSync
   return !hasPendingLocalChange;
 }
 
-export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | null, baseSyncState: SyncState) {
+export function applyRemoteChanges(
+  changes: SyncChange[], nextCursor: string | null, baseSyncState: SyncState,
+  settlement?: { acceptedIds: ReadonlySet<string>; rejectedPaymentIds: ReadonlySet<string> },
+) {
   return runWriteTransaction<LocalDataChange[]>(
     ["payments", "groups", "categories", "recurringPayments", "recurringOccurrenceSkips", "paymentPresets", "paymentMethods", "settings", "outbox", "syncState"],
     (transaction, complete, fail) => {
@@ -1776,9 +1913,27 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
           paymentMethods.forEach((value) => localByKey.set(`payment-method:${value.id}`, value));
           payments.forEach((value) => localByKey.set(`payment:${value.id}`, value));
           settings.forEach((value) => localByKey.set("settings:local", value));
-          const pendingKeys = new Set(outbox.map(outboxEntityKey));
+          // Acknowledgement, rejection cleanup and cursor advancement all
+          // belong to the same commit as the incoming ledger changes.
+          const pending = outbox.filter((entry) => !settlement?.acceptedIds.has(entry.id));
+          const outboxStore = transaction.objectStore("outbox");
+          outbox.filter((entry) => settlement?.acceptedIds.has(entry.id)).forEach((entry) => outboxStore.delete(entry.id));
+          const pendingKeys = new Set(pending.map(outboxEntityKey));
           const applied: LocalDataChange[] = [];
           const appliedKeys = new Set<string>();
+          const discardProvisional = (id: string) => {
+            const key = `payment:${id}`;
+            transaction.objectStore("payments").delete(id);
+            localByKey.delete(key);
+            // Edits to a losing provisional line cannot become a new recording.
+            pending.filter((entry) => outboxEntityKey(entry) === key).forEach((entry) => outboxStore.delete(entry.id));
+            pendingKeys.delete(key);
+            if (!appliedKeys.has(key)) {
+              applied.push({ kind: "payments", entityId: id, source: "remote" });
+              appliedKeys.add(key);
+            }
+          };
+          settlement?.rejectedPaymentIds.forEach(discardProvisional);
 
           for (const change of changes) {
             const remote = remoteEntity(change);
@@ -1804,9 +1959,22 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
                   ? (previous?.recurringOccurrenceDate === undefined ? {} : { recurringOccurrenceDate: previous.recurringOccurrenceDate })
                   : { recurringOccurrenceDate: change.payload.recurringOccurrenceDate }),
               };
-              // For scheduled payments, deletion is final (even if another
-              // device has a newer active write waiting in its outbox).
-              if (previous?.recurringPaymentId && previous.deletedAt && !(remote.value as Payment).deletedAt) continue;
+              const payment = remote.value as Payment;
+              const occurrenceKey = payment.recurringPaymentId && payment.recurringOccurrenceDate
+                ? `recurring-skip:${recurringOccurrenceSkipId(payment.recurringPaymentId, payment.recurringOccurrenceDate)}` : null;
+              // An occurrence modified during this round-trip is submitted
+              // next time. Its authoritative marker and lines are returned
+              // together by that Push if it loses.
+              if (occurrenceKey && pendingKeys.has(occurrenceKey)) {
+                const localMarker = localByKey.get(occurrenceKey) as RecurringOccurrenceSkip | undefined;
+                if (payment.presetItemOrder != null || localMarker?.recordedPaymentIds?.length) continue;
+              }
+              // Deletion is final within the winning run, not across two
+              // different offline executions sharing a deterministic ID.
+              const differentRun = previous?.presetItemOrder != null && payment.presetItemOrder != null &&
+                Date.parse(previous.createdAt) !== Date.parse(payment.createdAt);
+              if (differentRun) discardProvisional(payment.id);
+              if (previous?.recurringPaymentId && previous.deletedAt && !payment.deletedAt && !differentRun) continue;
             }
             const recurringTombstone = (change.type === "PAYMENT_DELETE") &&
               Boolean((remote.value as Payment).recurringPaymentId && (remote.value as Payment).deletedAt);
@@ -1814,18 +1982,11 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
             if (change.type === "RECURRING_SKIP_UPSERT") {
               const previous = previousEntity as RecurringOccurrenceSkip | undefined;
               const marker = remote.value as RecurringOccurrenceSkip;
-              // The server's first recorded-or-skipped claim wins. Remove a
-              // losing offline run only after its Outbox was acknowledged.
-              if (!pendingKeys.has(key) && previous?.recordedPaymentIds?.length &&
-                  (marker.recordedPaymentIds?.join("\u0000") !== previous.recordedPaymentIds.join("\u0000"))) {
+              if (hasPendingLocalChange && (previous?.recordedPaymentIds?.length || marker.recordedPaymentIds?.length)) continue;
+              // Discard a losing local run, not logical deletion tombstones.
+              if (!hasPendingLocalChange && previous?.recordedPaymentIds?.length) {
                 const accepted = new Set(marker.recordedPaymentIds ?? []);
-                payments.filter((payment) => payment.recurringPaymentId === marker.recurringPaymentId &&
-                  payment.recurringOccurrenceDate === marker.occurrenceDate &&
-                  payment.id.startsWith("preset:scheduled-") && !accepted.has(payment.id)).forEach((payment) => {
-                  transaction.objectStore("payments").delete(payment.id);
-                  localByKey.delete(`payment:${payment.id}`);
-                  applied.push({ kind: "payments", entityId: payment.id, source: "remote" });
-                });
+                previous.recordedPaymentIds.filter((id) => !accepted.has(id)).forEach(discardProvisional);
               }
             }
             // A locally seeded default is a placeholder, not a real edit. Once
@@ -1850,6 +2011,42 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
               applied.push({ kind: remote.storeName, entityId: change.entityId, source: "remote" });
               appliedKeys.add(key);
             }
+          }
+
+          // Never publish or advance the cursor for an incomplete claim.
+          // Deleted recorded payments still belong to their winning line set.
+          for (const [key, value] of localByKey) {
+            if (!key.startsWith("recurring-skip:")) continue;
+            const marker = value as RecurringOccurrenceSkip;
+            if (!marker.recordedPaymentIds?.length) continue;
+            let previousOrder = -1;
+            let recordedAt: number | undefined;
+            for (const id of marker.recordedPaymentIds) {
+              const payment = localByKey.get(`payment:${id}`) as Payment | undefined;
+              if (!payment || payment.recurringPaymentId !== marker.recurringPaymentId ||
+                  payment.recurringOccurrenceDate !== marker.occurrenceDate ||
+                  !id.startsWith(`preset:scheduled-${marker.recurringPaymentId}-${marker.occurrenceDate}:`) ||
+                  payment.presetItemOrder == null || payment.presetItemOrder <= previousOrder ||
+                  (recordedAt !== undefined && Date.parse(payment.createdAt) !== recordedAt)) {
+                throw new Error("予定回の同期明細が揃っていません。");
+              }
+              previousOrder = payment.presetItemOrder;
+              recordedAt = Date.parse(payment.createdAt);
+            }
+          }
+          for (const [key, value] of localByKey) {
+            if (!key.startsWith("payment:")) continue;
+            const payment = value as Payment;
+            if (!payment.recurringPaymentId || !payment.recurringOccurrenceDate) continue;
+            const marker = localByKey.get(`recurring-skip:${recurringOccurrenceSkipId(payment.recurringPaymentId, payment.recurringOccurrenceDate)}`) as RecurringOccurrenceSkip | undefined;
+            const unclaimed = marker?.recordedPaymentIds?.length
+              ? !marker.recordedPaymentIds.includes(payment.id)
+              : payment.id.startsWith("preset:scheduled-");
+            if (!unclaimed) continue;
+            // Compatibility with pre-release conflict tombstones: they never
+            // belonged to a winning claim and must not block later execution.
+            if (payment.deletedAt) discardProvisional(payment.id);
+            else throw new Error("予定回に属さない同期明細があります。");
           }
 
           // A group and its settings can arrive in different sync pages.
@@ -1903,6 +2100,7 @@ export function applyRemoteChanges(changes: SyncChange[], nextCursor: string | n
     },
   ).then((applied) => {
     applied.forEach(notifyLocalDataChanged);
+    if (settlement && (settlement.acceptedIds.size || settlement.rejectedPaymentIds.size)) notifyOutboxChanged("sync");
     notifySyncStateChanged();
     return applied.length;
   });
@@ -1941,19 +2139,18 @@ async function performSync(syncUserId: string): Promise<SyncResult> {
   const result = parseSyncPushResponse(await response.json());
   const accepted = new Set(result.accepted);
   const acceptedOutbox = outbox.filter((entry) => accepted.has(entry.id));
-  if (acceptedOutbox.length > 0) {
-    const db = await database();
-    const transaction = db.transaction("outbox", "readwrite");
-    const store = transaction.objectStore("outbox");
-    acceptedOutbox.forEach((entry) => store.delete(entry.id));
-    await transactionDone(transaction);
-    notifyOutboxChanged("sync");
+  const acceptedIds = new Set(acceptedOutbox.map((entry) => entry.id));
+  const acceptedPaymentIds = new Set(acceptedOutbox.filter((entry) =>
+    entry.type === "PAYMENT_UPSERT" || entry.type === "PAYMENT_DELETE").map((entry) => entry.entityId));
+  const rejectedPaymentIds = new Set(result.rejectedPaymentIds ?? []);
+  if ([...rejectedPaymentIds].some((id) => !acceptedPaymentIds.has(id))) {
+    throw new Error("同期サーバーが未送信の支払いを拒否しました。");
   }
 
-  if (result.changes.length > 0) {
-    await applyRemoteChanges(result.changes, syncState.cursor, syncState);
-  }
-
+  // A recorded marker and its lines may arrive on different Pull pages.
+  // Keep the previous snapshot visible until all pages have arrived.
+  // An interruption leaves the cursor and Outbox unchanged for retry.
+  const changes = [...result.changes];
   let cursor = syncState.cursor;
   let hasMore = true;
   while (hasMore) {
@@ -1965,10 +2162,19 @@ async function performSync(syncUserId: string): Promise<SyncResult> {
     if (pullResult.hasMore && pullResult.nextCursor === cursor) {
       throw new Error("同期カーソルが進みませんでした。");
     }
-    await applyRemoteChanges(pullResult.changes, pullResult.nextCursor, syncState);
+    changes.push(...pullResult.changes);
     cursor = pullResult.nextCursor;
     hasMore = pullResult.hasMore;
   }
+  // Apply only the last marker so an intermediate skip cannot discard lines
+  // belonging to the final winning run.
+  const finalMarkers = new Map<string, number>();
+  changes.forEach((change, index) => {
+    if (change.type === "RECURRING_SKIP_UPSERT") finalMarkers.set(change.entityId, index);
+  });
+  const finalChanges = changes.filter((change, index) =>
+    change.type !== "RECURRING_SKIP_UPSERT" || finalMarkers.get(change.entityId) === index);
+  await applyRemoteChanges(finalChanges, cursor, syncState, { acceptedIds, rejectedPaymentIds });
 
   return acceptedOutbox.length === outbox.length ? "synced" : "pending";
 }
