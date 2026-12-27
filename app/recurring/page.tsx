@@ -152,6 +152,13 @@ export default function RecurringPage() {
   const [message, setMessage] = useState("");
   const today = todayInJapan();
 
+  useEffect(() => {
+    if (!presetOccurrence) return;
+    const frame = window.requestAnimationFrame(() =>
+      document.getElementById("recurring-preset-run-heading")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    return () => window.cancelAnimationFrame(frame);
+  }, [presetOccurrence]);
+
   async function refresh() {
     try {
       await seedDefaultData();
