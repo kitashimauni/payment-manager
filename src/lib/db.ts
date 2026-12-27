@@ -876,8 +876,7 @@ export function setRecurringOccurrenceSkipped(ruleId: string, occurrenceDate: st
       const paymentRequest = transaction.objectStore("payments").getAll();
       paymentRequest.onsuccess = () => {
         if ((paymentRequest.result as Payment[]).some((payment) => payment.recurringPaymentId === ruleId && payment.recurringOccurrenceDate === occurrenceDate)) {
-          fail(new Error("この予定回はすでに記録済みです。"));
-          return;
+          complete(undefined);
           return;
         }
         apply();
