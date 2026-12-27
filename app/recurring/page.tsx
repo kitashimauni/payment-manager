@@ -460,7 +460,7 @@ export default function RecurringPage() {
         <div className="recurring-rule-main">
           <div className="recurring-rule-titles">
             <h3>{rule.name}</h3>
-            <span className={rule.amountType === "fixed" ? "tag" : "tag recurring-variable-tag"}>{rule.amountType === "fixed" ? "固定額" : "変動額"}</span>
+            <span className={rule.amountType === "fixed" ? "tag" : "tag recurring-variable-tag"}>{rule.presetId ? "プリセット" : rule.amountType === "fixed" ? "固定額" : "変動額"}</span>
             <span className={rule.recordingMode === "automatic" ? "tag" : "tag recurring-confirm-tag"}>{rule.recordingMode === "automatic" ? "自動記録" : "確認して記録"}</span>
             {!rule.isActive || rule.deletedAt ? <span className="tag recurring-stopped-tag">{rule.deletedAt ? "削除済み" : "停止中"}</span> : null}
           </div>
@@ -469,9 +469,9 @@ export default function RecurringPage() {
         <dl className="recurring-rule-details">
           <div><dt>周期</dt><dd>{scheduleLabel(rule)}</dd></div>
           <div><dt>次回予定</dt><dd>{next ? formatDate(next) : rule.isActive && !rule.deletedAt ? "予定なし" : "停止中"}</dd></div>
-          <div><dt>支払い方法</dt><dd>{method?.name ?? "不明"}{method && (!method.isActive || method.deletedAt) ? "（アーカイブ済み）" : ""}</dd></div>
-          <div><dt>グループ</dt><dd>{rule.groupId ? group?.name ?? "削除済み・新規記録はグループなし" : "なし"}{group?.status === "archived" ? "（アーカイブ済み・新規記録はグループなし）" : ""}</dd></div>
-          <div><dt>カテゴリ</dt><dd>{rule.categoryId ? category?.name ?? "不明" : "未分類"}</dd></div>
+          <div><dt>支払い方法</dt><dd>{rule.presetId ? "各プリセット明細で指定" : <>{method?.name ?? "不明"}{method && (!method.isActive || method.deletedAt) ? "（アーカイブ済み）" : ""}</>}</dd></div>
+          <div><dt>グループ</dt><dd>{rule.presetId ? "各プリセット明細で指定" : rule.groupId ? group?.name ?? "削除済み・新規記録はグループなし" : "なし"}{group?.status === "archived" ? "（アーカイブ済み・新規記録はグループなし）" : ""}</dd></div>
+          <div><dt>カテゴリ</dt><dd>{rule.presetId ? "各プリセット明細で指定" : rule.categoryId ? category?.name ?? "不明" : "未分類"}</dd></div>
           <div><dt>開始・終了</dt><dd>{formatDate(rule.startDate)}〜{rule.endDate ? formatDate(rule.endDate) : "終了なし"}</dd></div>
         </dl>
         <div className="recurring-rule-actions">
@@ -514,16 +514,15 @@ export default function RecurringPage() {
           <label className="field" htmlFor="recurring-amount-type"><span className="field-label">金額の区分</span><select id="recurring-amount-type" className="select-input" value={draft.amountType} onChange={(event) => { const amountType = event.target.value as RuleDraft["amountType"]; setDraft((current) => ({ ...current, amountType, recordingMode: amountType === "variable" ? "confirm" : current.recordingMode })); }} disabled={busy}><option value="fixed">固定額</option><option value="variable">変動額</option></select></label>
           <label className="field" htmlFor="recurring-amount"><span className="field-label">{draft.amountType === "fixed" ? "毎回の金額（円）" : "見込み額（円・任意）"}</span><input id="recurring-amount" className="text-input" type="text" inputMode="numeric" pattern="[0-9]*" value={draft.amount} onChange={(event) => setField("amount", event.target.value.replace(/[^0-9]/g, ""))} placeholder={draft.amountType === "fixed" ? "例：980" : "変動する場合は空欄でも可"} required={draft.amountType === "fixed"} disabled={busy} /></label>
         </div> : null}
-        {!draft.presetId ? null : null}
-        <p className="helper-text recurring-mode-help">{draft.recordingMode === "automatic" ? "固定額を予定日にサーバーで自動記録します。実際の決済の有無は確認しません。" : "予定日に候補を表示し、記録またはスキップするまでPaymentは作成しません。変動額は実額を入力して記録します。"}</p>
+        <p className="helper-text recurring-mode-help">{draft.presetId ? "選んだプリセットの明細を予定日に確認して記録します。記録しない日はスキップできます。" : draft.recordingMode === "automatic" ? "固定額を予定日にサーバーで自動記録します。実際の決済の有無は確認しません。" : "予定日に候補を表示し、記録またはスキップするまでPaymentは作成しません。変動額は実額を入力して記録します。"}</p>
         <div className="recurring-form-grid">
-          <label className="field" htmlFor="recurring-payment-method"><span className="field-label">支払い方法</span><select id="recurring-payment-method" className="select-input" value={draft.paymentMethodId} onChange={(event) => setField("paymentMethodId", event.target.value)} required disabled={busy}><option value="">選択してください</option>{methods.filter((method) => method.isActive && !method.deletedAt || method.id === draft.paymentMethodId).map((method) => <option value={method.id} key={method.id}>{method.name}{!method.isActive || method.deletedAt ? "（アーカイブ済み）" : ""}</option>)}</select></label>
+          {!draft.presetId ? <label className="field" htmlFor="recurring-payment-method"><span className="field-label">支払い方法</span><select id="recurring-payment-method" className="select-input" value={draft.paymentMethodId} onChange={(event) => setField("paymentMethodId", event.target.value)} required disabled={busy}><option value="">選択してください</option>{methods.filter((method) => method.isActive && !method.deletedAt || method.id === draft.paymentMethodId).map((method) => <option value={method.id} key={method.id}>{method.name}{!method.isActive || method.deletedAt ? "（アーカイブ済み）" : ""}</option>)}</select></label> : null}
           <label className="field" htmlFor="recurring-recording-mode"><span className="field-label">記録方式</span><select id="recurring-recording-mode" className="select-input" value={draft.recordingMode} onChange={(event) => setField("recordingMode", event.target.value as RuleDraft["recordingMode"])} disabled={busy || Boolean(draft.presetId)}><option value="automatic" disabled={draft.amountType === "variable" || Boolean(draft.presetId)}>自動記録</option><option value="confirm">確認して記録</option></select></label>
         </div>
-        <div className="recurring-form-grid">
+        {!draft.presetId ? <div className="recurring-form-grid">
           <label className="field" htmlFor="recurring-group"><span className="field-label">グループ（任意）</span><select id="recurring-group" className="select-input" value={draft.groupId} onChange={(event) => setField("groupId", event.target.value)} disabled={busy}><option value="">なし</option>{selectableGroups.map((group) => <option value={group.id} key={group.id}>{group.name}{group.status === "archived" ? "（アーカイブ済み・新規記録はグループなし）" : ""}</option>)}{draft.groupId && !selectableGroups.some((group) => group.id === draft.groupId) ? <option value={draft.groupId}>利用不可（グループを選び直してください）</option> : null}</select></label>
           <label className="field" htmlFor="recurring-category"><span className="field-label">カテゴリ（任意）</span><select id="recurring-category" className="select-input" value={draft.categoryId} onChange={(event) => setField("categoryId", event.target.value)} disabled={busy}><option value="">未分類</option>{categories.filter((category) => category.isActive && !category.deletedAt || category.id === draft.categoryId).map((category) => <option value={category.id} key={category.id}>{category.name}{!category.isActive || category.deletedAt ? "（アーカイブ済み）" : ""}</option>)}</select></label>
-        </div>
+        </div> : null}
         <div className="recurring-form-grid">
           <label className="field" htmlFor="recurring-start-date"><span className="field-label">開始日</span><input id="recurring-start-date" className="text-input" type="date" value={draft.startDate} onChange={(event) => setField("startDate", event.target.value)} required disabled={busy} /></label>
           <label className="field" htmlFor="recurring-end-date"><span className="field-label">終了日（任意）</span><input id="recurring-end-date" className="text-input" type="date" min={draft.startDate} value={draft.endDate} onChange={(event) => setField("endDate", event.target.value)} disabled={busy} /></label>
