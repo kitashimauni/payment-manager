@@ -1,7 +1,7 @@
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parsePaymentBackup } from "../src/lib/payment-import";
-import { buildPaymentExportData } from "../src/lib/payment-export";
+import { buildPaymentExportData, serializePaymentExportJson } from "../src/lib/payment-export";
 import { recurringOccurrenceSkipId } from "../src/lib/recurring";
 import type { OutboxEntry, Payment, PaymentMethod, PaymentPreset, RecurringOccurrenceSkip, RecurringPayment } from "../src/lib/types";
 
@@ -62,6 +62,15 @@ describe("scheduled preset backup occurrence merge", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it.each([["current v6", 6], ["prerelease v5", 5]])("round-trips a one-line scheduled preset backup (%s)", (_label, schemaVersion) => {
+    const chosen = line("b");
+    const snapshot = backup([chosen], [marker([chosen])]);
+    expect(snapshot.schemaVersion).toBe(6);
+    const oldOrCurrent = { ...JSON.parse(serializePaymentExportJson(snapshot)), schemaVersion };
+    expect(parsePaymentBackup(oldOrCurrent)).toEqual({ ok: true, data: snapshot });
+    expect(parsePaymentBackup({ ...oldOrCurrent, recurringOccurrenceSkips: [] }).ok).toBe(false);
   });
 
   it.each([false, true])("retains a complete first execution instead of mixing a competing backup (sync: %s)", async (sync) => {

@@ -2,6 +2,7 @@ import { eq } from "drizzle-orm";
 import { IDBFactory } from "fake-indexeddb";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildPaymentExportData } from "../src/lib/payment-export";
+import { parsePaymentBackup } from "../src/lib/payment-import";
 import { resolvePresetItems } from "../src/lib/payment-preset";
 import { recurringOccurrenceSkipId } from "../src/lib/recurring";
 import { parseSyncPullResponse, parseSyncPushResponse } from "../src/lib/sync";
@@ -121,7 +122,7 @@ integrationDescribe("recurring preset replication", () => {
       const { presetId: _omitted, ...legacy } = initial;
       const legacyRemote = parseSyncPullResponse({
         changes: [{ type: "RECURRING_UPSERT", entityId: rule.id, payload: {
-          ...legacy, name: "旧形式の名前変更", updatedAt: "2026-09-06T00:01:00.000Z",
+          ...legacy, recordingMode: "automatic", name: "旧形式の名前変更", updatedAt: "2026-09-06T00:01:00.000Z",
         } }],
         nextCursor: (await deviceB.getSyncState()).cursor, hasMore: false,
       });
@@ -161,6 +162,108 @@ integrationDescribe("recurring preset replication", () => {
       expect(await deviceB.trySync(userId)).toBe("synced");
       expect(await deviceB.getRecurringPayment(rule.id)).toMatchObject({ presetId: null, recordingMode: "automatic" });
       expect(await deviceB.listOutbox()).toEqual([]);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it.each([
+    ["stale", "2026-09-06T00:01:00.000Z", "新版の名前"],
+    ["newer", "2026-09-06T00:03:00.000Z", "旧版の編集"],
+  ])("acknowledges %s automatic legacy Outbox after the other device links a preset", async (_case, legacyUpdatedAt, expectedName) => {
+    const fetchMock = mockSyncTransport();
+    try {
+      const factoryA = new IDBFactory();
+      const oldA = await loadClient(factoryA);
+      await oldA.seedDefaultData();
+      await oldA.confirmSyncMigration(userId);
+      const { presetId: _omitted, ...legacyRule } = rule;
+      const automatic: RecurringPayment = { ...legacyRule, recordingMode: "automatic" };
+      await oldA.saveRecurringPayment(automatic);
+      expect(await oldA.trySync(userId)).toBe("synced");
+
+      // Old application writes without the new presetId key, then upgrades
+      // with the unsent v5 IndexedDB Outbox still in place.
+      await oldA.saveRecurringPayment({ ...automatic, name: "旧版の編集", updatedAt: legacyUpdatedAt });
+      await oldA.saveCategory({
+        id: "legacy-pending-category", name: "後続の変更", isActive: true,
+        createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+      });
+      const pending = await oldA.listOutbox();
+      const oldEdit = pending.find((entry) => entry.type === "RECURRING_UPSERT")!;
+      expect(oldEdit.payload).not.toHaveProperty("presetId");
+      expect(oldEdit.payload).toMatchObject({ recordingMode: "automatic" });
+
+      const deviceB = await loadClient(new IDBFactory());
+      await deviceB.seedDefaultData();
+      await deviceB.confirmSyncMigration(userId);
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      await deviceB.savePaymentPreset(preset);
+      await deviceB.saveRecurringPayment({ ...rule, name: "新版の名前", updatedAt: "2026-09-06T00:02:00.000Z" });
+      expect(await deviceB.trySync(userId)).toBe("synced");
+
+      const upgradedA = await loadClient(factoryA);
+      expect(await upgradedA.listOutbox()).toEqual(pending);
+      expect(await upgradedA.trySync(userId)).toBe("synced");
+      expect(await upgradedA.listOutbox()).toEqual([]);
+      expect(await upgradedA.getRecurringPayment(rule.id)).toMatchObject({
+        name: expectedName, presetId: preset.id, recordingMode: "confirm",
+      });
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      expect(await deviceB.getRecurringPayment(rule.id)).toMatchObject({
+        name: expectedName, presetId: preset.id, recordingMode: "confirm",
+      });
+      expect(await deviceB.getCategory("legacy-pending-category")).toMatchObject({ name: "後続の変更" });
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it("merges old v5 JSON on linked and fresh devices without clearing a preset or stalling sync", async () => {
+    const fetchMock = mockSyncTransport();
+    try {
+      const { deviceA, deviceB } = await createDevices();
+      const { presetId: _omitted, ...legacyRule } = rule;
+      const automatic: RecurringPayment = {
+        ...legacyRule, name: "旧JSONの復元", recordingMode: "automatic", updatedAt: "2026-09-06T00:02:00.000Z",
+      };
+      const snapshot = buildPaymentExportData([], [], await deviceA.listPaymentMethods(true), null, timestamp, []);
+      // Construct the actual legacy shape, not the new export's explicit null.
+      const oldBackup = { ...snapshot, schemaVersion: 5, recurringPayments: [automatic] };
+      const parsed = parsePaymentBackup(JSON.parse(JSON.stringify(oldBackup)));
+      if (!parsed.ok) throw new Error(parsed.error);
+      expect(parsed.data.recurringPayments[0]).not.toHaveProperty("presetId");
+
+      await deviceA.importPaymentBackup(parsed.data);
+      expect(await deviceA.getRecurringPayment(rule.id)).toMatchObject({
+        name: automatic.name, presetId: preset.id, recordingMode: "confirm",
+      });
+      expect(await deviceA.trySync(userId)).toBe("synced");
+      expect(await deviceA.listOutbox()).toEqual([]);
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      expect(await deviceB.getRecurringPayment(rule.id)).toMatchObject({
+        name: automatic.name, presetId: preset.id, recordingMode: "confirm",
+      });
+
+      // On a fresh device only the server knows the newer preset link.
+      const fresh = await loadClient(new IDBFactory());
+      await fresh.seedDefaultData();
+      const newer = parsePaymentBackup({
+        ...oldBackup, recurringPayments: [{ ...automatic, name: "新端末の復元", updatedAt: "2026-09-06T00:03:00.000Z" }],
+      });
+      if (!newer.ok) throw new Error(newer.error);
+      await fresh.importPaymentBackup(newer.data);
+      expect(await fresh.getRecurringPayment(rule.id)).toMatchObject({ recordingMode: "automatic" });
+      await fresh.confirmSyncMigration(userId);
+      expect(await fresh.trySync(userId)).toBe("synced");
+      expect(await fresh.listOutbox()).toEqual([]);
+      expect(await fresh.getRecurringPayment(rule.id)).toMatchObject({
+        name: "新端末の復元", presetId: preset.id, recordingMode: "confirm",
+      });
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      expect(await deviceB.getRecurringPayment(rule.id)).toMatchObject({
+        name: "新端末の復元", presetId: preset.id, recordingMode: "confirm",
+      });
     } finally {
       fetchMock.mockRestore();
     }

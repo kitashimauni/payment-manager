@@ -107,6 +107,38 @@ describe("scheduled preset occurrence", () => {
     expect(await db.listOutbox()).toEqual([]);
   });
 
+  it("rejects changed same-version content and incomplete confirmation", async () => {
+    const { rule, preset } = await setup();
+    const references = { paymentMethods: await db.listPaymentMethods(), groups: [], categories: [] };
+    const items = resolvePresetItems(preset, references);
+    const changed: PaymentPreset = {
+      ...preset,
+      items: [...preset.items.map((item, index) => index === 0 ? { ...item, amount: 999 } : item),
+        { ...preset.items[0], id: "extra", title: "追加明細" }],
+    };
+    await db.applyRemoteChanges([{ type: "PRESET_UPSERT", entityId: preset.id, payload: changed }],
+      "changed", await db.getSyncState(), {
+        acceptedIds: new Set((await db.listOutbox()).map((entry) => entry.id)),
+        rejectedPaymentIds: new Set(),
+      });
+    expect(await db.getPaymentPreset(preset.id)).toEqual(changed);
+    await expect(db.executeRecurringPresetOccurrence({
+      rule, preset, items, occurrenceDate: day, paidAt: at, timestamp: at,
+    })).rejects.toThrow("プリセットが変更");
+    const freshItems = resolvePresetItems(changed, references);
+    await expect(db.executeRecurringPresetOccurrence({
+      rule, preset: changed, items: freshItems.slice(0, -1), occurrenceDate: day, paidAt: at, timestamp: at,
+    })).rejects.toThrow("全明細");
+    expect(await db.listPayments(true)).toEqual([]);
+    expect(await db.getRecurringOccurrenceSkip(recurringOccurrenceSkipId(ruleId, day))).toBeUndefined();
+    expect(await db.listOutbox()).toEqual([]);
+    const saved = await db.executeRecurringPresetOccurrence({
+      rule, preset: changed, items: freshItems, occurrenceDate: day, paidAt: at, timestamp: at,
+    });
+    expect(saved).toHaveLength(5);
+    expect(saved[0].amount).toBe(999);
+  });
+
   it("does not record a skipped occurrence or partially persist an invalid preset run", async () => {
     const { rule, preset } = await setup();
     const items = resolvePresetItems(preset, {

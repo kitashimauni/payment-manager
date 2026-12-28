@@ -618,9 +618,15 @@ export async function POST(request: Request) {
       };
 
       const saveRecurring = async (payload: RecurrencePushPayload) => {
-        await assertPaymentMethodOwned(payload.paymentMethodId);
         const [existing] = await transaction.select().from(recurringPayments)
           .where(and(eq(recurringPayments.userId, userId), eq(recurringPayments.id, payload.id))).limit(1);
+        // Discard stale edits before validating their obsolete references or
+        // combining fields added by a newer client. Their Outbox can be acked.
+        if (existing && Date.parse(payload.updatedAt) < existing.updatedAt.getTime()) {
+          staleChanges.push(recurringChange(existing));
+          return;
+        }
+        await assertPaymentMethodOwned(payload.paymentMethodId);
 
         let groupId = payload.groupId;
         if (groupId !== null) {
@@ -633,13 +639,18 @@ export async function POST(request: Request) {
           }
         }
         if (payload.categoryId !== null) await assertCategoryOwned(payload.categoryId);
-        const recordingMode = payload.recordingMode ?? (
-          payload.amountType === "variable" ? "confirm" : existing?.recordingMode ?? "automatic"
-        );
+        const presetId = payload.presetId === undefined ? existing?.presetId ?? null : payload.presetId;
+        // An old Outbox predates preset references. Its automatic value cannot
+        // mean an explicit unlink: preserve the existing preset and confirm
+        // mode. Current clients explicitly send null to unlink.
+        const recordingMode = payload.presetId === undefined && presetId
+          ? "confirm"
+          : payload.recordingMode ?? (
+            payload.amountType === "variable" ? "confirm" : existing?.recordingMode ?? "automatic"
+          );
         // Legacy clients omit schedule on rename/pause. Only carry it over
         // for the same frequency, since weekdays and month days are exclusive.
         const schedule = payload.schedule ?? (existing?.frequency === payload.frequency ? existing.schedule : null);
-        const presetId = payload.presetId === undefined ? existing?.presetId ?? null : payload.presetId;
         if (presetId && recordingMode !== "confirm") throw new PushRejectedError("preset rules require confirmation");
         if (presetId) {
           const [preset] = await transaction.select({ id: paymentPresets.id }).from(paymentPresets)
@@ -699,7 +710,10 @@ export async function POST(request: Request) {
             .limit(1);
           if (!current) throw new Error("recurring rule conflict row disappeared");
           staleChanges.push(recurringChange(current));
-        } else if (saved[0].groupId !== payload.groupId || (payload.schedule === undefined && schedule !== null)) {
+        } else if (saved[0].groupId !== payload.groupId ||
+            (payload.schedule === undefined && schedule !== null) ||
+            (payload.presetId === undefined && presetId !== null) ||
+            (payload.recordingMode !== undefined && saved[0].recordingMode !== payload.recordingMode)) {
           staleChanges.push(recurringChange(saved[0]));
         }
       };

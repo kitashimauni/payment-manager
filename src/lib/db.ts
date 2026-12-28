@@ -15,7 +15,7 @@ import type {
 import { defaultPaymentMethods } from "./default-payment-methods";
 import { paymentMethodDrafts, type PaymentMethodDraft } from "./payment-method-draft";
 import { comparePayments, normalizePayment } from "./payment";
-import { buildPresetPayments, resolvePresetItems, type ResolvedPresetItem } from "./payment-preset";
+import { buildPresetPayments, isSamePresetRevision, resolvePresetItems, type ResolvedPresetItem } from "./payment-preset";
 import { defaultRecordingMode, isCivilDate, isRecurringFrequency, isRecurringSchedule, occurrencesThrough, recurringOccurrenceSkipId, recurringPaymentId } from "./recurring";
 import { parseSyncPullResponse, parseSyncPushResponse } from "./sync";
 import type { PaymentExportData } from "./payment-export";
@@ -370,8 +370,11 @@ function withPreviousSchedule(rule: RecurringPayment, previous?: RecurringPaymen
   const withSchedule = !rule.schedule && previous?.schedule && previous.frequency === rule.frequency
     ? { ...rule, schedule: previous.schedule }
     : rule;
-  return withSchedule.presetId === undefined && previous?.presetId && withSchedule.recordingMode === "confirm"
-    ? { ...withSchedule, presetId: previous.presetId } : withSchedule;
+  // A legacy backup/peer cannot explicitly unlink a preset. If its old
+  // automatic rule wins by timestamp, preserve the preset and confirmation
+  // mode, matching the server's compatibility normalization.
+  return withSchedule.presetId === undefined && previous?.presetId
+    ? { ...withSchedule, presetId: previous.presetId, recordingMode: "confirm" } : withSchedule;
 }
 
 function paymentOccurrenceKey(payment: Payment) {
@@ -1231,12 +1234,19 @@ export function executeRecurringPresetOccurrence({
           if (--remaining !== 0) return;
           if (!storedRule || !storedRule.isActive || storedRule.deletedAt ||
               storedRule.presetId !== preset.id || storedRule.recordingMode !== "confirm" ||
-              storedRule.updatedAt !== rule.updatedAt) {
+              storedRule.updatedAt !== rule.updatedAt ||
+              !occurrencesThrough(storedRule, occurrenceDate, occurrenceDate).includes(occurrenceDate)) {
             throw new Error("定期ルールが変更されました。再読み込みしてください。");
           }
           if (!storedPreset || !storedPreset.isActive || storedPreset.deletedAt ||
-              storedPreset.updatedAt !== preset.updatedAt || storedPreset.statusUpdatedAt !== preset.statusUpdatedAt) {
+              !isSamePresetRevision(storedPreset, preset)) {
             throw new Error("プリセットが変更・停止されました。再読み込みしてください。");
+          }
+          // Every line must have been shown in the confirmation, including
+          // explicitly excluded ones. Never default a missing line to included.
+          if (items.length !== storedPreset.items.length ||
+              items.some((item, index) => item.itemId !== storedPreset.items[index].id)) {
+            throw new Error("プリセットの全明細を確認し直してください。");
           }
           if (marker?.isSkipped || marker?.recordedPaymentIds?.length ||
               allPayments.some((payment) => payment.recurringPaymentId === rule.id && payment.recurringOccurrenceDate === occurrenceDate)) {

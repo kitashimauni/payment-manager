@@ -91,7 +91,7 @@ function uniqueIds(records: Array<{ id: string }>, label: string) {
   return ids;
 }
 
-function parsePayment(value: unknown, index: number, schemaVersion: 1 | 2 | 3 | 4 | 5): PaymentExportRecord {
+function parsePayment(value: unknown, index: number, schemaVersion: 1 | 2 | 3 | 4 | 5 | 6): PaymentExportRecord {
   if (!isRecord(value)) throw new Error(`payments[${index}]が正しくありません。`);
   const recurringPaymentId = schemaVersion < 3 ? null : nullableId(value, "recurringPaymentId", `payments[${index}].recurringPaymentId`, 200);
   const recurringOccurrenceDate = schemaVersion < 3 ? null : nullableCalendarDate(value, "recurringOccurrenceDate", `payments[${index}].recurringOccurrenceDate`);
@@ -410,9 +410,9 @@ export function validateRecurringPresetBackup(data: PaymentExportData): Set<stri
 
 export function parsePaymentBackup(value: unknown): PaymentImportParseResult {
   try {
-    if (!isRecord(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3 && value.schemaVersion !== 4 && value.schemaVersion !== 5)) throw new Error("対応していないバックアップ形式です。");
+    if (!isRecord(value) || (value.schemaVersion !== 1 && value.schemaVersion !== 2 && value.schemaVersion !== 3 && value.schemaVersion !== 4 && value.schemaVersion !== 5 && value.schemaVersion !== 6)) throw new Error("対応していないバックアップ形式です。");
     const schemaVersion = value.schemaVersion;
-    if (schemaVersion === 5 && !hasOwn(value, "recurringOccurrenceSkips")) {
+    if (schemaVersion >= 5 && !hasOwn(value, "recurringOccurrenceSkips")) {
       throw new Error("予定回のスキップ情報が不足しています。");
     }
     const exportedAt = timestamp(value, "exportedAt", "exportedAt");
@@ -483,7 +483,7 @@ export function parsePaymentBackup(value: unknown): PaymentImportParseResult {
     });
     if (settings?.currentGroupId && !groupIds.has(settings.currentGroupId)) throw new Error("settings.currentGroupIdが存在しません。");
 
-    const data: PaymentExportData = { schemaVersion: 5, exportedAt, payments, groups, categories, recurringPayments, recurringOccurrenceSkips, paymentPresets, paymentMethods, settings };
+    const data: PaymentExportData = { schemaVersion: 6, exportedAt, payments, groups, categories, recurringPayments, recurringOccurrenceSkips, paymentPresets, paymentMethods, settings };
     validateRecurringPresetBackup(data);
     return { ok: true, data };
   } catch (cause) {

@@ -20,7 +20,7 @@ import {
   uuid,
 } from "@/lib/db";
 import { formatDateTimeInput, formatYen, parseJapanDateTimeInput } from "@/lib/format";
-import { presetExecutionError, resolvePresetItems } from "@/lib/payment-preset";
+import { isSamePresetRevision, presetExecutionError, resolvePresetItems } from "@/lib/payment-preset";
 import { isCivilDate, nextOccurrenceDate, occurrencesThrough, recurringPaymentId, todayInJapan } from "@/lib/recurring";
 import { isPaymentVisible } from "@/lib/payment-search";
 import type { Category, Group, Payment, PaymentMethod, PaymentPreset, RecurringOccurrenceSkip, RecurringPayment, RecurringSchedule } from "@/lib/types";
@@ -45,6 +45,7 @@ type RuleDraft = {
 };
 
 type DueOccurrence = { rule: RecurringPayment; date: string; paymentId: string };
+type PresetOccurrenceConfirmation = DueOccurrence & { preset: PaymentPreset };
 
 const frequencyNames: Record<RecurringPayment["frequency"], string> = {
   daily: "日",
@@ -137,7 +138,7 @@ export default function RecurringPage() {
   const [categories, setCategories] = useState<Category[]>([]);
   const [skips, setSkips] = useState<RecurringOccurrenceSkip[]>([]);
   const [presets, setPresets] = useState<PaymentPreset[]>([]);
-  const [presetOccurrence, setPresetOccurrence] = useState<DueOccurrence | null>(null);
+  const [presetOccurrence, setPresetOccurrence] = useState<PresetOccurrenceConfirmation | null>(null);
   const [presetRunDateTime, setPresetRunDateTime] = useState("");
   const [presetRunIncluded, setPresetRunIncluded] = useState<Record<string, boolean>>({});
   const [presetRunAmounts, setPresetRunAmounts] = useState<Record<string, string>>({});
@@ -246,17 +247,25 @@ export default function RecurringPage() {
     .filter((skip) => skip.isSkipped && !skip.recordedPaymentIds?.length && rules.some((rule) => rule.id === skip.recurringPaymentId && !rule.deletedAt))
     .sort((left, right) => right.occurrenceDate.localeCompare(left.occurrenceDate));
   const skippedVisible = skippedOccurrences.slice(0, 30);
-  const selectedPreset = presets.find((preset) => preset.id === presetOccurrence?.rule.presetId);
+  // Keep the exact preset shown when confirmation began. A sync refresh must never
+  // silently add or replace lines in a confirmation already in progress.
+  const selectedPreset = presetOccurrence?.preset;
+  const currentPreset = presets.find((preset) => preset.id === selectedPreset?.id);
+  const currentRule = rules.find((rule) => rule.id === presetOccurrence?.rule.id);
   const resolvedPresetItems = useMemo(() => selectedPreset ? resolvePresetItems(selectedPreset, {
     paymentMethods: methods, groups, categories,
   }, Object.fromEntries(selectedPreset.items.map((item) => [item.id, {
-    included: presetRunIncluded[item.id] ?? true,
-    amount: Number(presetRunAmounts[item.id] ?? item.amount),
+    included: presetRunIncluded[item.id] === true,
+    amount: Number(presetRunAmounts[item.id] ?? ""),
   }]))) : [], [selectedPreset, methods, groups, categories, presetRunIncluded, presetRunAmounts]);
   const presetRunPaidAt = parseJapanDateTimeInput(presetRunDateTime);
-  const presetRunError = !selectedPreset || !selectedPreset.isActive || selectedPreset.deletedAt
-    ? "利用可能なプリセットが見つかりません。"
-    : !presetRunPaidAt ? "登録日時を日本時間で指定してください。" : presetExecutionError(resolvedPresetItems);
+  const presetRunError = !selectedPreset || !currentPreset || !currentPreset.isActive || currentPreset.deletedAt ||
+    !isSamePresetRevision(currentPreset, selectedPreset)
+    ? "プリセットが変更・停止されました。確認画面を閉じて、明細を確認し直してください。"
+    : !currentRule || !currentRule.isActive || currentRule.deletedAt || currentRule.presetId !== selectedPreset.id ||
+      currentRule.recordingMode !== "confirm" || currentRule.updatedAt !== presetOccurrence?.rule.updatedAt
+      ? "定期ルールが変更されました。確認画面を閉じて、予定を確認し直してください。"
+      : !presetRunPaidAt ? "登録日時を日本時間で指定してください。" : presetExecutionError(resolvedPresetItems);
   const recentRecorded = payments
     .filter((payment) => payment.recurringPaymentId && rules.some((rule) => rule.id === payment.recurringPaymentId) && isPaymentVisible(payment))
     .sort((left, right) => right.paidAt.localeCompare(left.paidAt))
@@ -410,7 +419,7 @@ export default function RecurringPage() {
       setError("このルールのプリセットは利用できません。ルールを編集してください。");
       return;
     }
-    setPresetOccurrence(item);
+    setPresetOccurrence({ ...item, preset });
     setPresetRunDateTime(`${item.date}T${formatDateTimeInput(now()).slice(11)}`);
     setPresetRunIncluded(Object.fromEntries(preset.items.map((entry) => [entry.id, true])));
     setPresetRunAmounts(Object.fromEntries(preset.items.map((entry) => [entry.id, String(entry.amount)])));
@@ -433,6 +442,9 @@ export default function RecurringPage() {
       await refresh();
       setMessage(`${formatDate(presetOccurrence.date)}の「${presetOccurrence.rule.name}」を${saved.length}明細で記録しました。`);
     } catch (cause) {
+      // Another tab can update IndexedDB without notifying this page. The
+      // transaction checks the captured revision; reload it after a rejection.
+      await refresh();
       setError(cause instanceof Error ? cause.message : "プリセットの予定回を記録できませんでした。");
     } finally {
       setBusy(false);
