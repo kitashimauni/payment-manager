@@ -1,4 +1,5 @@
 import { occurrencesThrough, recurringPaymentId } from "../../lib/recurring.ts";
+import { isPaymentAmount } from "../../lib/payment-amount.ts";
 
 /**
  * Recurring rules store calendar dates without times. All due-date checks use
@@ -124,7 +125,12 @@ export async function recordDueFixedPayments(sqlClient, clock = new Date(), onEv
       let skippedForUser = 0;
 
       for (const row of rules) {
-        if (!Number.isSafeInteger(row.amount) || row.amount <= 0 || !row.existing_method_id || row.method_deleted_at) {
+        // postgres.js represents int8 as strings by default. Normalize only
+        // actual integer values: null/blank must not become zero implicitly.
+        const amount = typeof row.amount === "bigint" ||
+          (typeof row.amount === "string" && /^[0-9]+$/.test(row.amount))
+          ? Number(row.amount) : row.amount;
+        if (!isPaymentAmount(amount) || !row.existing_method_id || row.method_deleted_at) {
           onEvent({ type: "invalid-rule", userId: owner.user_id, ruleId: row.id });
           skippedForUser += 1;
           continue;
@@ -164,7 +170,7 @@ export async function recordDueFixedPayments(sqlClient, clock = new Date(), onEv
               id, user_id, amount, payment_method_id, title, is_secret,
               group_id, category_id, paid_at, recurring_payment_id, recurring_occurrence_date
             ) VALUES (
-              ${paymentId}, ${owner.user_id}, ${row.amount}, ${row.payment_method_id}, ${row.name}, false,
+              ${paymentId}, ${owner.user_id}, ${amount}, ${row.payment_method_id}, ${row.name}, false,
               ${row.group_id}, ${row.category_id}, ${paidAt}::timestamptz,
               ${row.id}, ${date}::date
             )

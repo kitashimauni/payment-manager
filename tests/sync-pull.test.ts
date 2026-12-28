@@ -162,6 +162,36 @@ describe("sync pull cursor", () => {
     })).toThrow("items");
   });
 
+  it("preserves zero and safe integers in payment, recurring and preset pull/push responses", () => {
+    const common = { createdAt: timestamp, updatedAt: timestamp, deletedAt: null };
+    const payment = { ...common, id: "zero", title: null, paymentMethodId: "cash", groupId: null, categoryId: null,
+      isSecret: false, paidAt: timestamp };
+    const recurring = { ...common, id: "zero-rule", name: "無料", amountType: "fixed", recordingMode: "automatic",
+      paymentMethodId: "cash", groupId: null, categoryId: null, startDate: "2026-09-07", endDate: null,
+      frequency: "daily", isActive: true };
+    const preset = { ...common, id: "zero-preset", name: "無料", statusUpdatedAt: timestamp, isActive: true };
+    function changes(amount: unknown) {
+      return [
+        { type: "PAYMENT_UPSERT", entityId: payment.id, payload: { ...payment, amount } },
+        { type: "RECURRING_UPSERT", entityId: recurring.id, payload: { ...recurring, amount } },
+        { type: "PRESET_UPSERT", entityId: preset.id, payload: { ...preset,
+          items: [{ id: "free-line", title: "無料", paymentMethodId: "cash", groupId: null, categoryId: null, isSecret: false, amount }] },
+        },
+      ];
+    }
+    for (const amount of [0, Number.MAX_SAFE_INTEGER]) {
+      const batch = changes(amount);
+      expect(parseSyncPullResponse({ changes: batch, nextCursor: null, hasMore: false }).changes).toMatchObject(batch);
+      expect(parseSyncPushResponse({ accepted: [], changes: batch }).changes).toMatchObject(batch);
+    }
+    for (const amount of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, "", "0"]) {
+      for (const change of changes(amount)) {
+        expect(() => parseSyncPullResponse({ changes: [change], nextCursor: null, hasMore: false })).toThrow("amount");
+        expect(() => parseSyncPushResponse({ accepted: [], changes: [change] })).toThrow("amount");
+      }
+    }
+  });
+
   it("validates recurring occurrence skip pull payloads", () => {
     const skip = {
       id: "recurring-skip:rule-1:2026-01-31",

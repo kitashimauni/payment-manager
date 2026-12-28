@@ -29,6 +29,7 @@ import { resolveSelectedPaymentMethodId } from "@/lib/payment-method-selection";
 import { createLatestRefresh } from "@/lib/latest-refresh";
 import { presetExecutionError, resolvePresetItems } from "@/lib/payment-preset";
 import { isPaymentVisible } from "@/lib/payment-search";
+import { parsePaymentAmount } from "@/lib/payment-amount";
 
 const PRESET_RUN_TOKEN_PREFIX = "payment-manager:preset-run:";
 
@@ -83,11 +84,12 @@ export default function HomePage() {
     () => groups.find((group) => group.status === "active" && group.id === settings?.currentGroupId),
     [groups, settings?.currentGroupId],
   );
+  const numericAmount = parsePaymentAmount(amount);
   const runOverrides = useMemo(() => Object.fromEntries((runPreset?.items ?? []).map((item) => [
     item.id,
     {
       included: runIncluded[item.id] ?? true,
-      amount: Number(runAmounts[item.id] ?? item.amount),
+      amount: parsePaymentAmount(runAmounts[item.id] ?? "") ?? Number.NaN,
     },
   ])), [runPreset, runIncluded, runAmounts]);
   const resolvedRunItems = useMemo(
@@ -171,9 +173,8 @@ export default function HomePage() {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const numericAmount = Number(amount);
-    if (!Number.isSafeInteger(numericAmount) || numericAmount <= 0 || !selectedMethodId) {
-      setToast({ message: "金額と支払い方法を入力してください" });
+    if (numericAmount === null || !selectedMethodId) {
+      setToast({ message: "0円以上の整数の金額と支払い方法を入力してください" });
       return;
     }
     const timestamp = now();
@@ -302,8 +303,11 @@ export default function HomePage() {
               onValueChange={setAmount}
               placeholder="0"
               aria-label="金額"
+              aria-invalid={amount !== "" && numericAmount === null}
             />
           </div>
+
+          {amount !== "" && numericAmount === null ? <p className="field-error">金額は0円以上の有効な整数で入力してください。</p> : null}
 
           <div className="field title-field">
             <label className="field-label" htmlFor="payment-title">名目（任意）</label>
@@ -345,7 +349,7 @@ export default function HomePage() {
             <span>シークレット支払いとして登録</span>
           </label>
           <p className="helper-text secret-help">履歴では非表示。集計・同期・バックアップには含まれ、暗号化されません。</p>
-          <button className="primary-button" type="submit" disabled={!amount || !selectedMethodId}>
+          <button className="primary-button" type="submit" disabled={numericAmount === null || !selectedMethodId}>
             支払い登録
           </button>
           <p className="quick-hint">保存先はこの端末。オフラインでも記録できます。</p>
@@ -358,7 +362,7 @@ export default function HomePage() {
             <ul className="preset-run-items">
               {resolvedRunItems.map((item) => <li className={item.included ? "preset-run-item" : "preset-run-item excluded"} key={item.itemId}>
                 <label className="preset-run-toggle"><input type="checkbox" checked={item.included} disabled={presetBusy} onChange={(event) => setRunIncluded((current) => ({ ...current, [item.itemId]: event.target.checked }))} /><strong>{item.title || "名称未設定"}</strong></label>
-                <input className="text-input preset-run-amount" inputMode="numeric" pattern="[0-9]*" aria-label={`${item.title}の今回の金額`} value={runAmounts[item.itemId] ?? String(item.amount)} disabled={presetBusy || !item.included} onChange={(event) => setRunAmounts((current) => ({ ...current, [item.itemId]: event.target.value.replace(/[^0-9]/g, "") }))} />
+                <input className="text-input preset-run-amount" inputMode="numeric" pattern="[0-9]*" aria-label={`${item.title}の今回の金額`} value={runAmounts[item.itemId] ?? ""} disabled={presetBusy || !item.included} onChange={(event) => setRunAmounts((current) => ({ ...current, [item.itemId]: event.target.value }))} />
                 {item.warnings.map((warning) => <p className="helper-text preset-run-warning" key={warning}>{warning}</p>)}
                 {item.error ? <p className="error-text preset-run-error">{item.error}</p> : null}
               </li>)}

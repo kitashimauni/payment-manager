@@ -31,6 +31,17 @@ function payment(id: string, overrides: Partial<Payment> = {}): Payment {
 }
 
 describe("payment history search", () => {
+  it("filters exact zero and includes a zero-only day without increasing totals", () => {
+    const zero = payment("zero", { amount: 0 });
+    const positive = payment("positive", { amount: 100 });
+    const filters = { ...DEFAULT_PAYMENT_SEARCH_FILTERS, minAmount: "0", maxAmount: "0" };
+    expect(isPaymentAmountFilterValid("0")).toBe(true);
+    expect(isPaymentSearchActive(filters)).toBe(true);
+    expect(groupVisiblePaymentsByDay(filterPayments([zero, positive], filters)))
+      .toMatchObject([{ items: [zero], total: 0 }]);
+    expect(filterPayments([zero, positive], { ...filters, maxAmount: "" })).toHaveLength(2);
+  });
+
   it("totals only matching rows by local day and omits hidden-only days", () => {
     const evening = payment("evening", { paidAt: new Date("2026-09-01T23:59:00+09:00").toISOString(), amount: 400 });
     const morning = payment("morning", { paidAt: new Date("2026-09-01T09:00:00+09:00").toISOString(), amount: 700 });

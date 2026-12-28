@@ -1,3 +1,4 @@
+import { parsePaymentAmount } from "./payment-amount";
 import { comparePayments } from "./payment";
 import { todayInJapan } from "./recurring";
 import type { Payment } from "./types";
@@ -30,16 +31,8 @@ export const DEFAULT_PAYMENT_SEARCH_FILTERS: PaymentSearchFilters = {
 
 const DATE_INPUT_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
-function parseAmount(value: string) {
-  const trimmed = value.trim();
-  if (!/^\d+$/.test(trimmed)) return null;
-
-  const amount = Number(trimmed);
-  return Number.isSafeInteger(amount) ? amount : null;
-}
-
 export function isPaymentAmountFilterValid(value: string) {
-  return value.trim() === "" || parseAmount(value) !== null;
+  return value.trim() === "" || parsePaymentAmount(value) !== null;
 }
 
 function normalizeDateFilter(value: string) {
@@ -90,8 +83,8 @@ export function groupVisiblePaymentsByDay(visiblePayments: readonly Payment[]) {
 
 export function filterPayments(payments: readonly Payment[], filters: PaymentSearchFilters, options: { includeSecrets?: boolean } = {}) {
   const query = filters.query.trim().toLocaleLowerCase("ja-JP");
-  const minAmount = parseAmount(filters.minAmount);
-  const maxAmount = parseAmount(filters.maxAmount);
+  const minAmount = parsePaymentAmount(filters.minAmount);
+  const maxAmount = parsePaymentAmount(filters.maxAmount);
   const fromDate = normalizeDateFilter(filters.fromDate);
   const toDate = normalizeDateFilter(filters.toDate);
 

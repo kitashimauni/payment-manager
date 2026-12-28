@@ -157,6 +157,26 @@ describe("payment backup import", () => {
     expect(parsePaymentBackup({ ...backup(), payments: [{ ...backup().payments[0], isSecret: "true" }] }).ok).toBe(false);
   });
 
+  it("round-trips zero amounts and still rejects invalid amounts in every entity", () => {
+    const data = buildPaymentExportData(
+      [payment("zero-import", { amount: 0 })], [group], [paymentMethod], settings, timestamp, [category],
+      [{ ...recurring, amount: 0 }], [{ ...paymentPreset, items: [{ ...paymentPreset.items[0], amount: 0 }] }],
+    );
+    const restored = parsePaymentBackup(JSON.parse(serializePaymentExportJson(data)));
+    expect(restored.ok).toBe(true);
+    if (!restored.ok) throw new Error(restored.error);
+    expect(restored.data.payments[0].amount).toBe(0);
+    expect(restored.data.recurringPayments[0].amount).toBe(0);
+    expect(restored.data.paymentPresets[0].items[0].amount).toBe(0);
+    expect(parsePaymentBackup(legacyBackup({ amount: 0 })).ok).toBe(true);
+    for (const amount of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, "", "0"]) {
+      expect(parsePaymentBackup({ ...data, payments: [{ ...data.payments[0], amount }] }).ok).toBe(false);
+      expect(parsePaymentBackup({ ...data, recurringPayments: [{ ...data.recurringPayments[0], amount }] }).ok).toBe(false);
+      expect(parsePaymentBackup({ ...data, paymentPresets: [{ ...data.paymentPresets[0],
+        items: [{ ...data.paymentPresets[0].items[0], amount }] }] }).ok).toBe(false);
+    }
+  });
+
   it("migrates a complete schemaVersion 1 backup without categories to uncategorized schemaVersion 6", () => {
     const old = backup();
     const { categories: _oldCategories, ...withoutCategories } = old;

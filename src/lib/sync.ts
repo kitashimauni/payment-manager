@@ -1,6 +1,7 @@
 import type { SyncChange, SyncPullResponse, SyncPushResponse } from "./types";
 import { defaultRecordingMode, isCivilDate, isRecurringFrequency, isRecurringSchedule, recurringOccurrenceSkipId } from "./recurring";
 import { MAX_PRESET_ITEMS } from "./payment-preset";
+import { isPaymentAmount } from "./payment-amount";
 
 export class SyncResponseValidationError extends Error {
   constructor(message: string) {
@@ -36,9 +37,9 @@ function isoDate(value: unknown, field: string): string {
   return parsed;
 }
 
-function positiveInteger(value: unknown, field: string): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
-    throw new SyncResponseValidationError(`${field} must be a positive integer`);
+function paymentAmount(value: unknown, field: string): number {
+  if (!isPaymentAmount(value)) {
+    throw new SyncResponseValidationError(`${field} must be a non-negative safe integer`);
   }
   return value;
 }
@@ -89,7 +90,7 @@ function paymentChange(type: "PAYMENT_UPSERT" | "PAYMENT_DELETE", entityId: stri
     payload: {
       ...timestamps(payload, "change.payload"),
       id: stringValue(payload.id, "change.payload.id"),
-      amount: positiveInteger(payload.amount, "change.payload.amount"),
+      amount: paymentAmount(payload.amount, "change.payload.amount"),
       paymentMethodId: stringValue(payload.paymentMethodId, "change.payload.paymentMethodId"),
       title: nullableString(payload.title, "change.payload.title", 200),
       // Preserve absence for pre-secret server payloads so remote apply can
@@ -126,7 +127,7 @@ function recurringChange(type: "RECURRING_UPSERT" | "RECURRING_DELETE", entityId
   const frequency = payload.frequency;
   if (!isRecurringFrequency(frequency)) throw new SyncResponseValidationError("change.payload.frequency is invalid");
   if (!isRecurringSchedule(frequency, payload.schedule)) throw new SyncResponseValidationError("change.payload.schedule is invalid");
-  const amount = payload.amount === null ? null : positiveInteger(payload.amount, "change.payload.amount");
+  const amount = payload.amount === null ? null : paymentAmount(payload.amount, "change.payload.amount");
   if (amountType === "fixed" && amount === null) throw new SyncResponseValidationError("fixed recurring amount is required");
   const name = stringValue(payload.name, "change.payload.name", 80);
   if (!name.trim()) throw new SyncResponseValidationError("change.payload.name must not be blank");
@@ -166,7 +167,7 @@ function presetChange(type: "PRESET_UPSERT" | "PRESET_DELETE", entityId: string,
     return {
       id,
       title,
-      amount: positiveInteger(item.amount, `change.payload.items[${index}].amount`),
+      amount: paymentAmount(item.amount, `change.payload.items[${index}].amount`),
       paymentMethodId: stringValue(item.paymentMethodId, `change.payload.items[${index}].paymentMethodId`),
       categoryId: nullableString(item.categoryId, `change.payload.items[${index}].categoryId`),
       groupId: nullableString(item.groupId, `change.payload.items[${index}].groupId`),

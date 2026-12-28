@@ -92,6 +92,13 @@
       "when": 1798380000000,
       "tag": "0012_recurring_preset",
       "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798465500000,
+      "tag": "0013_nonnegative_amounts",
+      "breakpoints": true
     }
   ]
 }

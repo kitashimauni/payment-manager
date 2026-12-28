@@ -223,6 +223,10 @@ docker compose --env-file .env.docker up -d --no-build --wait app scheduler
 
 デプロイ前の `APP_IMAGE_TAG` を記録し、旧アプリイメージを削除しない。更新対象コミットは必要なレビュー・CIが通っていることを確認する。
 
+### 0円対応の更新時の注意（Issue #80）
+
+migration `0013_nonnegative_amounts` は支払い・定期ルールの金額列を既存行を保持したままintegerからbigintへ拡張し、非負の安全整数だけを許すCHECKへ変更する。ALTER TYPEはテーブル書き換え・排他ロックを伴う場合があるため、バックアップ済みで十分な作業時間を確保し、以下の通常手順（旧app/scheduler停止→migration→新app/scheduler起動）を用いる。すべての同期端末を更新するまで0円記録やその定期ルールを作成しない。旧クライアントは0円を含む同期応答を拒否する可能性がある。0円または従来のinteger範囲を超える金額が存在するDBを旧版へ戻すと互換性が失われるため、安易な旧版起動は避け、データ保持・バックアップ復元の影響を確認する。
+
 ### 推奨：ワンコマンド更新
 
 既存のLXCに `.env.docker` と稼働中のPostgreSQLがある場合、**`main` ブランチの変更をコミット済みで、Git作業ツリーがクリーンであること**を確認し、次を実行する。

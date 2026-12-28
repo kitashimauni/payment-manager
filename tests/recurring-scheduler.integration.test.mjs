@@ -111,7 +111,7 @@ integrationDescribe("recurring fixed-amount scheduler with PostgreSQL", () => {
     `;
     expect(after).toHaveLength(3);
     expect(after[0].deleted_at).not.toBeNull();
-    expect(after[1].amount).toBe(2500);
+    expect(Number(after[1].amount)).toBe(2500);
   });
 
   it("keeps records and skips across weekday edits and repeated ticks", async () => {
@@ -202,6 +202,42 @@ integrationDescribe("recurring fixed-amount scheduler with PostgreSQL", () => {
       FROM payments WHERE user_id = ${userId} ORDER BY recurring_occurrence_date
     `;
     expect(rows.map((row) => row.occurrence)).toEqual(["2026-01-31", "2026-03-31"]);
+  });
+
+  it("records zero once, distinguishes skipped occurrences, and supports the largest safe integer", async () => {
+    await createRule("zero-fixed", { amount: 0 });
+    await createRule("large-fixed", {
+      amount: Number.MAX_SAFE_INTEGER, startDate: "2026-03-31", endDate: "2026-03-31",
+    });
+    await createRule("zero-confirm", { amount: 0, recordingMode: "confirm" });
+    await sql`
+      INSERT INTO recurring_occurrence_skips (
+        id, user_id, recurring_payment_id, occurrence_date, is_skipped
+      ) VALUES (
+        'recurring-skip:zero-fixed:2026-02-28', ${userId}, 'zero-fixed', '2026-02-28'::date, true
+      )
+    `;
+    const result = await recordDueFixedPayments(sql, clock, () => {}, userId);
+    expect(result).toMatchObject({ created: 3, scanned: 4, skipped: 0 });
+    const rows = await sql`
+      SELECT id, amount::text AS amount, deleted_at FROM payments
+      WHERE user_id = ${userId} ORDER BY id
+    `;
+    expect(rows.map((row) => [row.id, row.amount])).toEqual([
+      [recurringPaymentId("large-fixed", "2026-03-31"), String(Number.MAX_SAFE_INTEGER)],
+      [recurringPaymentId("zero-fixed", "2026-01-31"), "0"],
+      [recurringPaymentId("zero-fixed", "2026-03-31"), "0"],
+    ]);
+
+    // A real zero-yen Payment still consumes an occurrence after deletion.
+    await sql`UPDATE payments SET deleted_at = now() WHERE user_id = ${userId} AND id = 'recurring:zero-fixed:2026-01-31'`;
+    expect(await recordDueFixedPayments(sql, clock, () => {}, userId)).toMatchObject({ created: 0, scanned: 4 });
+    const [deleted] = await sql`SELECT amount::text AS amount, deleted_at FROM payments
+      WHERE user_id = ${userId} AND id = 'recurring:zero-fixed:2026-01-31'`;
+    expect(deleted.amount).toBe("0");
+    expect(deleted.deleted_at).not.toBeNull();
+    const [count] = await sql`SELECT count(*)::int AS count FROM payments WHERE user_id = ${userId}`;
+    expect(count.count).toBe(3);
   });
 
   it("serializes concurrent invocations and keeps one Payment per occurrence", async () => {

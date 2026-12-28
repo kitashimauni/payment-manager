@@ -58,6 +58,22 @@ describe("bulk payment updates", () => {
     unsubscribe();
   });
 
+  it("preserves an explicit zero through bulk editing, deletion and the Outbox", async () => {
+    const zero = payment("bulk-zero", { amount: 0 });
+    await savePayment(zero);
+    expect(await bulkUpdatePayments([zero.id], { groupId: "updated" })).toEqual({ updated: 1 });
+    expect(await getPayment(zero.id)).toMatchObject({ amount: 0, groupId: "updated" });
+    expect(await bulkUpdatePayments([zero.id], { delete: true })).toEqual({ updated: 1 });
+    expect(await getPayment(zero.id)).toMatchObject({ amount: 0, deletedAt: expect.any(String) });
+    const pending = (await listOutbox()).filter(entry => entry.entityId === zero.id);
+    expect(pending.length).toBeGreaterThan(0);
+    expect(pending.every(entry => (entry.payload as Payment).amount === 0)).toBe(true);
+    for (const amount of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(savePayment(payment("invalid-payment-amount", { amount }))).rejects.toThrow("金額");
+    }
+    expect(await getPayment("invalid-payment-amount")).toBeUndefined();
+  });
+
   it("preserves the secret flag when a selected payment is bulk edited", async () => {
     const secret = payment("bulk-secret", { isSecret: true });
     await savePayment(secret);

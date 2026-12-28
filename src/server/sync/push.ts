@@ -1,5 +1,6 @@
 import type { OutboxOperationType, RecurringPayment } from "@/lib/types";
 import { MAX_PRESET_ITEMS } from "@/lib/payment-preset";
+import { isPaymentAmount } from "@/lib/payment-amount";
 import { isCivilDate, isRecurringFrequency, isRecurringSchedule, recurringOccurrenceSkipId } from "@/lib/recurring";
 
 const operationTypes = [
@@ -186,9 +187,9 @@ function calendarDate(value: unknown, field: string): string {
   return value;
 }
 
-function positiveInteger(value: unknown, field: string): number {
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0) {
-    throw new PushValidationError(`${field} must be a positive integer`);
+function paymentAmount(value: unknown, field: string): number {
+  if (!isPaymentAmount(value)) {
+    throw new PushValidationError(`${field} must be a non-negative safe integer`);
   }
   return value;
 }
@@ -233,7 +234,7 @@ function paymentPayload(value: unknown): PaymentPushPayload {
   return {
     ...timestampPayload(payload, "payload"),
     id: stringValue(payload.id, "payload.id"),
-    amount: positiveInteger(payload.amount, "payload.amount"),
+    amount: paymentAmount(payload.amount, "payload.amount"),
     paymentMethodId: stringValue(payload.paymentMethodId, "payload.paymentMethodId"),
     title: nullableString(payload.title, "payload.title"),
     isSecret: payload.isSecret === undefined ? undefined : booleanValue(payload.isSecret, "payload.isSecret"),
@@ -268,9 +269,9 @@ function recurrencePayload(value: unknown): RecurrencePushPayload {
   if (!isRecurringSchedule(payload.frequency, payload.schedule)) {
     throw new PushValidationError("payload.schedule must be valid for the selected frequency");
   }
-  const amount = payload.amount === null ? null : positiveInteger(payload.amount, "payload.amount");
+  const amount = payload.amount === null ? null : paymentAmount(payload.amount, "payload.amount");
   if (payload.amountType === "fixed" && amount === null) {
-    throw new PushValidationError("payload.amount must be a positive integer for fixed rules");
+    throw new PushValidationError("payload.amount must be a non-negative safe integer for fixed rules");
   }
   const startDate = calendarDate(payload.startDate, "payload.startDate");
   const endDate = payload.endDate === null ? null : calendarDate(payload.endDate, "payload.endDate");
@@ -343,7 +344,7 @@ function presetPayload(value: unknown): PresetPushPayload {
     return {
       id,
       title,
-      amount: positiveInteger(item.amount, `payload.items[${index}].amount`),
+      amount: paymentAmount(item.amount, `payload.items[${index}].amount`),
       paymentMethodId: stringValue(item.paymentMethodId, `payload.items[${index}].paymentMethodId`),
       categoryId: nullableString(item.categoryId, `payload.items[${index}].categoryId`),
       groupId: nullableString(item.groupId, `payload.items[${index}].groupId`),

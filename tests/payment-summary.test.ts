@@ -36,6 +36,18 @@ const categories: Category[] = [
 ];
 
 describe("payment summary", () => {
+  it("counts zero payments in the total and each breakdown, even a zero-only category", () => {
+    const summary = summarizePayments([
+      payment("regular", { amount: 500, groupId: "trip", categoryId: "food" }),
+      payment("free", { amount: 0, groupId: "work", categoryId: "transport", paymentMethodId: "archived-method" }),
+      payment("deleted-free", { amount: 0, deletedAt: "2026-09-10T12:00:00.000Z" }),
+    ], groups, paymentMethods, { fromDate: "2026-09-01", toDate: "2026-09-30" }, categories);
+    expect(summary).toMatchObject({ total: 500, count: 2 });
+    expect(summary.byGroup).toContainEqual({ id: "work", label: "出張", total: 0, count: 1 });
+    expect(summary.byCategory).toContainEqual({ id: "transport", label: "交通費（アーカイブ済み）", total: 0, count: 1 });
+    expect(summary.byPaymentMethod).toContainEqual({ id: "archived-method", label: "旧カード（アーカイブ済み）", total: 0, count: 1 });
+  });
+
   it("reports separate category totals including archived, unclassified and secret payments", () => {
     const summary = summarizePayments([
       payment("regular-food", { amount: 500, groupId: "trip", categoryId: "food" }),

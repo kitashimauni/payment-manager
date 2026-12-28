@@ -29,6 +29,7 @@ CMD ["pnpm", "db:migrate"]
 FROM deps AS scheduler
 
 COPY --chown=node:node src/lib/recurring.ts ./src/lib/recurring.ts
+COPY --chown=node:node src/lib/payment-amount.ts ./src/lib/payment-amount.ts
 COPY --chown=node:node src/lib/types.ts ./src/lib/types.ts
 COPY --chown=node:node src/server/recurring ./src/server/recurring
 COPY --chown=node:node scripts/run-recurring-scheduler.mjs ./scripts/run-recurring-scheduler.mjs

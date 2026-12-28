@@ -104,7 +104,7 @@ function parsePayment(value: unknown, index: number, schemaVersion: 1 | 2 | 3 | 
   }
   const payment: PaymentExportRecord = {
     id: requiredString(value, "id", `payments[${index}].id`, 200),
-    amount: safeInteger(value, "amount", `payments[${index}].amount`, 1),
+    amount: safeInteger(value, "amount", `payments[${index}].amount`, 0),
     paymentMethodId: requiredString(value, "paymentMethodId", `payments[${index}].paymentMethodId`, 200),
     title: nullableString(value, "title", `payments[${index}].title`, 200),
     groupId: nullableId(value, "groupId", `payments[${index}].groupId`, 200),
@@ -138,7 +138,7 @@ function parseRecurringPayment(value: unknown, index: number): RecurringPayment 
   if (!isRecurringFrequency(value.frequency)) throw new Error(`${label}.frequencyが正しくありません。`);
   if (!isRecurringSchedule(value.frequency, value.schedule)) throw new Error(`${label}.scheduleが正しくありません。`);
   if (typeof value.isActive !== "boolean") throw new Error(`${label}.isActiveが正しくありません。`);
-  const amount = value.amount === null ? null : safeInteger(value, "amount", `${label}.amount`, 1);
+  const amount = value.amount === null ? null : safeInteger(value, "amount", `${label}.amount`, 0);
   if (value.amountType === "fixed" && amount === null) throw new Error(`${label}.amountは固定額の場合必須です。`);
   const startDate = calendarDate(value, "startDate", `${label}.startDate`);
   const endDate = nullableCalendarDate(value, "endDate", `${label}.endDate`);
@@ -180,7 +180,7 @@ function parsePaymentPreset(value: unknown, index: number): PaymentPreset {
     return {
       id,
       title: requiredString(item, "title", `${itemLabel}.title`, 200),
-      amount: safeInteger(item, "amount", `${itemLabel}.amount`, 1),
+      amount: safeInteger(item, "amount", `${itemLabel}.amount`, 0),
       paymentMethodId: requiredString(item, "paymentMethodId", `${itemLabel}.paymentMethodId`, 200),
       categoryId: nullableId(item, "categoryId", `${itemLabel}.categoryId`, 200),
       groupId: nullableId(item, "groupId", `${itemLabel}.groupId`, 200),
