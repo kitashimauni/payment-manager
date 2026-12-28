@@ -73,6 +73,8 @@ export type RecurringPayment = {
   amountType: "fixed" | "variable";
   /** Fixed amounts may auto-record; variable amounts must be confirmed. */
   recordingMode: RecurringRecordingMode;
+  /** Optional multi-line preset; always requires confirmation. */
+  presetId?: string | null;
   paymentMethodId: string;
   groupId: string | null;
   categoryId: string | null;
@@ -94,6 +96,8 @@ export type RecurringOccurrenceSkip = {
   recurringPaymentId: string;
   occurrenceDate: string;
   isSkipped: boolean;
+  /** Authoritative line IDs of a recorded preset occurrence. */
+  recordedPaymentIds?: string[] | null;
   createdAt: string;
   updatedAt: string;
   deletedAt: string | null;
@@ -179,6 +183,8 @@ export type SyncPullResponse = {
 export type SyncPushResponse = {
   accepted: string[];
   changes: SyncChange[];
+  /** Provisional lines rejected before recording; not ledger tombstones. */
+  rejectedPaymentIds?: string[];
 };
 
 export type SyncState = {

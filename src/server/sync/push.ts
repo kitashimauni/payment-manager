@@ -47,6 +47,7 @@ export type RecurrencePushPayload = TimestampPayload & {
   amount: number | null;
   amountType: "fixed" | "variable";
   recordingMode?: "automatic" | "confirm";
+  presetId?: string | null;
   paymentMethodId: string;
   groupId: string | null;
   categoryId: string | null;
@@ -62,6 +63,7 @@ export type RecurringSkipPushPayload = TimestampPayload & {
   recurringPaymentId: string;
   occurrenceDate: string;
   isSkipped: boolean;
+  recordedPaymentIds?: string[] | null;
 };
 
 export type GroupPushPayload = TimestampPayload & {
@@ -258,6 +260,8 @@ function recurrencePayload(value: unknown): RecurrencePushPayload {
   if (payload.amountType === "variable" && recordingMode === "automatic") {
     throw new PushValidationError("variable recurring rules require confirm recording");
   }
+  const presetId = payload.presetId === undefined ? undefined : nullableString(payload.presetId, "payload.presetId");
+  if (presetId && recordingMode === "automatic") throw new PushValidationError("preset recurring rules require confirm recording");
   if (!isRecurringFrequency(payload.frequency)) {
     throw new PushValidationError("payload.frequency must be daily, weekly, monthly or yearly");
   }
@@ -280,6 +284,7 @@ function recurrencePayload(value: unknown): RecurrencePushPayload {
     amount,
     amountType: payload.amountType,
     ...(recordingMode === undefined ? {} : { recordingMode }),
+    ...(presetId === undefined ? {} : { presetId }),
     paymentMethodId: stringValue(payload.paymentMethodId, "payload.paymentMethodId"),
     groupId: nullableString(payload.groupId, "payload.groupId"),
     categoryId: nullableString(payload.categoryId, "payload.categoryId"),
@@ -302,12 +307,18 @@ function recurringSkipPayload(value: unknown): RecurringSkipPushPayload {
   if (payload.id !== expectedId) {
     throw new PushValidationError("payload.id must match the recurring occurrence skip identity");
   }
+  const ids = payload.recordedPaymentIds;
+  if (ids != null && (!Array.isArray(ids) || ids.length < 1 || ids.length > MAX_PRESET_ITEMS ||
+    ids.some((id) => typeof id !== "string" || !id.startsWith("preset:scheduled-") || id.length > 200) || new Set(ids).size !== ids.length || !payload.isSkipped)) {
+    throw new PushValidationError("payload.recordedPaymentIds is invalid");
+  }
   return {
     ...timestampPayload(payload, "payload"),
     id: expectedId,
     recurringPaymentId,
     occurrenceDate,
     isSkipped: payload.isSkipped,
+    ...(ids === undefined ? {} : { recordedPaymentIds: ids as string[] | null }),
   };
 }
 

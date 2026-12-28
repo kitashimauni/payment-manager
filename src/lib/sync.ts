@@ -121,6 +121,8 @@ function recurringChange(type: "RECURRING_UPSERT" | "RECURRING_DELETE", entityId
   if (amountType === "variable" && recordingMode === "automatic") {
     throw new SyncResponseValidationError("variable recurring rules require confirm recording");
   }
+  const presetId = payload.presetId === undefined ? undefined : nullableString(payload.presetId, "change.payload.presetId");
+  if (presetId && recordingMode === "automatic") throw new SyncResponseValidationError("preset recurring rules require confirm recording");
   const frequency = payload.frequency;
   if (!isRecurringFrequency(frequency)) throw new SyncResponseValidationError("change.payload.frequency is invalid");
   if (!isRecurringSchedule(frequency, payload.schedule)) throw new SyncResponseValidationError("change.payload.schedule is invalid");
@@ -134,6 +136,7 @@ function recurringChange(type: "RECURRING_UPSERT" | "RECURRING_DELETE", entityId
   return { type, entityId, payload: {
     ...timestamps(payload, "change.payload"),
     id: stringValue(payload.id, "change.payload.id"), name, amount, amountType, recordingMode,
+    ...(presetId === undefined ? {} : { presetId }),
     paymentMethodId: stringValue(payload.paymentMethodId, "change.payload.paymentMethodId"),
     groupId: nullableString(payload.groupId, "change.payload.groupId"),
     categoryId: nullableString(payload.categoryId, "change.payload.categoryId"),
@@ -195,6 +198,11 @@ function recurringSkipChange(entityId: string, value: unknown): SyncChange {
   if (recurringOccurrenceSkipId(recurringPaymentId, occurrenceDate) !== entityId) {
     throw new SyncResponseValidationError("change.payload.id must match the recurring occurrence skip identity");
   }
+  const ids = payload.recordedPaymentIds;
+  if (ids != null && (!Array.isArray(ids) || ids.length < 1 || ids.length > MAX_PRESET_ITEMS ||
+    ids.some((id) => typeof id !== "string" || !id.startsWith(`preset:scheduled-${recurringPaymentId}-${occurrenceDate}:`) || id.length > 200) || new Set(ids).size !== ids.length || payload.isSkipped !== true)) {
+    throw new SyncResponseValidationError("Invalid change.payload.recordedPaymentIds");
+  }
   return {
     type: "RECURRING_SKIP_UPSERT",
     entityId,
@@ -204,6 +212,7 @@ function recurringSkipChange(entityId: string, value: unknown): SyncChange {
       recurringPaymentId,
       occurrenceDate,
       isSkipped: booleanValue(payload.isSkipped, "change.payload.isSkipped"),
+      ...(ids === undefined ? {} : { recordedPaymentIds: ids as string[] | null }),
     },
   };
 }
@@ -342,8 +351,15 @@ export function parseSyncPushResponse(value: unknown): SyncPushResponse {
   const body = record(value, "sync push response");
   if (!Array.isArray(body.accepted)) throw new SyncResponseValidationError("accepted must be an array");
   const accepted = body.accepted.map((entry, index) => stringValue(entry, `accepted[${index}]`));
+  const rejected = body.rejectedPaymentIds;
+  if (rejected !== undefined && (!Array.isArray(rejected) ||
+    rejected.some((id) => typeof id !== "string" || !id.length || id.length > 200) ||
+    new Set(rejected).size !== rejected.length)) {
+    throw new SyncResponseValidationError("rejectedPaymentIds must contain unique payment IDs");
+  }
   return {
     accepted,
     changes: parseChanges(body.changes),
+    ...(rejected === undefined ? {} : { rejectedPaymentIds: rejected as string[] }),
   };
 }

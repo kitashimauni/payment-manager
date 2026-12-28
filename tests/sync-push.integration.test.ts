@@ -84,6 +84,117 @@ integrationDescribe("authenticated sync push", () => {
     await sqlClient.end({ timeout: 1 });
   });
 
+  it("records one preset occurrence atomically and rejects a competing offline run", async () => {
+    const ruleId = "weekly-commute";
+    const occurrenceDate = "2026-09-06";
+    const prefix = `preset:scheduled-${ruleId}-${occurrenceDate}:`;
+    const firstIds = [`${prefix}out`, `${prefix}back`];
+    const markerId = `recurring-skip:${ruleId}:${occurrenceDate}`;
+    const makeOp = (type: string, id: string, payload: unknown) => ({
+      id: `op-${type}-${id}`, type, entityId: id, createdAt: timestamp, payload,
+    });
+    const preset: PaymentPreset = {
+      id: "commute-preset", name: "出勤", items: ["out", "back"].map((id) => ({
+        id, title: id, amount: 180, paymentMethodId: "default-method-0",
+        categoryId: null, groupId: null, isSecret: false,
+      })),
+      isActive: true, statusUpdatedAt: timestamp, createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    };
+    const rule: RecurringPayment = {
+      id: ruleId, name: "通勤", presetId: preset.id,
+      amount: null, amountType: "variable", recordingMode: "confirm", paymentMethodId: "default-method-0",
+      groupId: null, categoryId: null, startDate: occurrenceDate, endDate: null,
+      frequency: "weekly", isActive: true,
+      createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    };
+    const marker = {
+      id: markerId, recurringPaymentId: ruleId, occurrenceDate, isSkipped: true,
+      recordedPaymentIds: firstIds, createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    };
+    const payments = firstIds.map((id, index) => ({
+      id, title: preset.items[index].title, amount: preset.items[index].amount,
+      paymentMethodId: "default-method-0", isSecret: false, groupId: null, categoryId: null,
+      recurringPaymentId: ruleId, recurringOccurrenceDate: occurrenceDate,
+      presetItemOrder: index, paidAt: timestamp, createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+    }));
+    const first = [
+      makeOp("PRESET_UPSERT", preset.id, preset),
+      makeOp("RECURRING_UPSERT", rule.id, rule),
+      makeOp("RECURRING_SKIP_UPSERT", markerId, marker),
+      ...payments.map((payment) => makeOp("PAYMENT_UPSERT", payment.id, payment)),
+    ];
+    // A marker with only one of its two claimed payment rows is not a
+    // complete execution and must roll back the entire request.
+    expect((await post(request(first.slice(0, -1)))).status).toBe(422);
+    expect(await database.select().from(tables.recurringOccurrenceSkips)
+      .where(and(eq(tables.recurringOccurrenceSkips.userId, userId), eq(tables.recurringOccurrenceSkips.id, markerId)))).toEqual([]);
+    expect(await database.select().from(tables.payments)
+      .where(and(eq(tables.payments.userId, userId), eq(tables.payments.recurringPaymentId, ruleId)))).toEqual([]);
+    // Even if every ID was present, ordering must agree with the marker.
+    const misordered = [...first.slice(0, 3), ...payments.map((payment) =>
+      makeOp("PAYMENT_UPSERT", payment.id, { ...payment, presetItemOrder: 0 }))];
+    expect((await post(request(misordered))).status).toBe(422);
+    expect((await post(request(first))).status).toBe(200);
+    const accepted = await database.select().from(tables.payments).where(and(
+      eq(tables.payments.userId, userId), eq(tables.payments.recurringPaymentId, ruleId)));
+    expect(accepted).toHaveLength(2);
+    expect(accepted.map((payment) => payment.presetItemOrder).sort()).toEqual([0, 1]);
+    const [claim] = await database.select().from(tables.recurringOccurrenceSkips)
+      .where(and(eq(tables.recurringOccurrenceSkips.userId, userId), eq(tables.recurringOccurrenceSkips.id, markerId)));
+    expect(claim.recordedPaymentIds).toEqual(firstIds);
+
+    const rivalTime = "2026-09-07T00:00:00.000Z";
+    const extraId = `${prefix}extra`;
+    const rivalMarker = { ...marker, recordedPaymentIds: [firstIds[0], extraId], updatedAt: rivalTime };
+    const rivalLine = {
+      ...payments[0], amount: 9999, createdAt: rivalTime, updatedAt: rivalTime,
+    };
+    const extraLine = {
+      ...payments[1], id: extraId, createdAt: rivalTime, updatedAt: rivalTime,
+    };
+    const competing = [
+      makeOp("RECURRING_SKIP_UPSERT", markerId, rivalMarker),
+      makeOp("PAYMENT_UPSERT", rivalLine.id, rivalLine),
+      makeOp("PAYMENT_UPSERT", extraId, extraLine),
+    ];
+    const response = await post(request(competing));
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.accepted).toHaveLength(3);
+    expect(body.changes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "RECURRING_SKIP_UPSERT", payload: expect.objectContaining({
+        recordedPaymentIds: firstIds,
+      }) }),
+      ...firstIds.map((entityId) => expect.objectContaining({ type: "PAYMENT_UPSERT", entityId })),
+    ]));
+    expect(body.rejectedPaymentIds).toEqual([extraId]);
+    const rows = await database.select().from(tables.payments)
+      .where(and(eq(tables.payments.userId, userId), eq(tables.payments.recurringPaymentId, ruleId)));
+    expect(rows.filter((row) => !row.deletedAt).map((row) => row.id).sort()).toEqual([...firstIds].sort());
+    expect(rows.find((row) => row.id === firstIds[0])?.amount).toBe(180);
+    expect(rows.find((row) => row.id === extraId)).toBeUndefined();
+
+    // Two initial confirmations may even share a millisecond. Replaying
+    // the same marker and line IDs must not overwrite the winner's amount.
+    const sameVersion = { ...payments[0], amount: 4567 };
+    expect((await post(request([
+      makeOp("RECURRING_SKIP_UPSERT", markerId, marker),
+      makeOp("PAYMENT_UPSERT", sameVersion.id, sameVersion),
+    ]))).status).toBe(200);
+    const [unchanged] = await database.select().from(tables.payments).where(and(
+      eq(tables.payments.userId, userId), eq(tables.payments.id, sameVersion.id)));
+    expect(unchanged.amount).toBe(payments[0].amount);
+
+    // In contrast to a rejected provisional line, deleting a recorded
+    // line leaves a genuine permanent tombstone, without permitting a rerun.
+    const deletion = { ...payments[0], updatedAt: rivalTime, deletedAt: rivalTime };
+    expect((await post(request([makeOp("PAYMENT_DELETE", deletion.id, deletion)]))).status).toBe(200);
+    expect((await post(request(first))).status).toBe(200);
+    const [deleted] = await database.select().from(tables.payments).where(and(
+      eq(tables.payments.userId, userId), eq(tables.payments.id, deletion.id)));
+    expect(deleted.deletedAt?.toISOString()).toBe(rivalTime);
+  });
+
   it("assigns the session user, upserts related entities, and accepts all operations", async () => {
     const operations = [
       {
@@ -771,6 +882,85 @@ integrationDescribe("authenticated sync push", () => {
     });
   }
 
+  it("keeps a winning skip after a competing offline preset and allows recording after unskip", async () => {
+    const fetchMock = mockSyncTransport();
+    const day = "2026-09-06";
+    const ruleId = "skipped-preset-rule";
+    const markerId = `recurring-skip:${ruleId}:${day}`;
+    try {
+      vi.setSystemTime(new Date(timestamp));
+      const deviceA = await loadClient(new IDBFactory());
+      await deviceA.seedDefaultData();
+      await deviceA.confirmSyncMigration(userId);
+      const preset = await deviceA.savePaymentPreset({
+        id: "skipped-preset", name: "通勤", isActive: true, deletedAt: null,
+        createdAt: timestamp, updatedAt: timestamp, statusUpdatedAt: timestamp,
+        items: ["out", "back"].map((id) => ({
+          id, title: id, amount: 180, paymentMethodId: "default-method-0",
+          categoryId: null, groupId: null, isSecret: false,
+        })),
+      });
+      const rule: RecurringPayment = {
+        id: ruleId, name: "通勤", presetId: preset.id, amount: null, amountType: "variable",
+        recordingMode: "confirm", paymentMethodId: "default-method-0", groupId: null, categoryId: null,
+        startDate: day, endDate: null, frequency: "daily", isActive: true,
+        createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+      };
+      await deviceA.saveRecurringPayment(rule);
+      expect(await deviceA.trySync(userId)).toBe("synced");
+
+      const deviceB = await loadClient(new IDBFactory());
+      await deviceB.seedDefaultData();
+      await deviceB.confirmSyncMigration(userId);
+      expect(await deviceB.trySync(userId)).toBe("synced");
+
+      vi.setSystemTime(new Date("2026-09-06T00:01:00.000Z"));
+      await deviceA.setRecurringOccurrenceSkipped(ruleId, day, true);
+      expect(await deviceA.trySync(userId)).toBe("synced");
+
+      const execute = async (at: string) => {
+        const localRule = (await deviceB.getRecurringPayment(ruleId))!;
+        const localPreset = (await deviceB.getPaymentPreset(preset.id))!;
+        return deviceB.executeRecurringPresetOccurrence({
+          rule: localRule, preset: localPreset, occurrenceDate: day, paidAt: at, timestamp: at,
+          items: resolvePresetItems(localPreset, {
+            paymentMethods: await deviceB.listPaymentMethods(), groups: [], categories: [],
+          }),
+        });
+      };
+      vi.setSystemTime(new Date("2026-09-06T00:02:00.000Z"));
+      const rejected = await execute("2026-09-06T00:02:00.000Z");
+      expect(rejected).toHaveLength(2);
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      expect(await deviceA.trySync(userId)).toBe("synced");
+      const [winner] = await database.select().from(tables.recurringOccurrenceSkips)
+        .where(and(eq(tables.recurringOccurrenceSkips.userId, userId), eq(tables.recurringOccurrenceSkips.id, markerId)));
+      expect(winner).toMatchObject({ isSkipped: true, recordedPaymentIds: null });
+      expect((await deviceB.getRecurringOccurrenceSkip(markerId))?.isSkipped).toBe(true);
+      expect((await deviceB.getRecurringOccurrenceSkip(markerId))?.recordedPaymentIds ?? null).toBeNull();
+      expect(await deviceA.listPayments(true)).toEqual([]);
+      expect(await deviceB.listPayments(true)).toEqual([]);
+      expect(await deviceB.listOutbox()).toEqual([]);
+      expect(await database.select().from(tables.payments).where(eq(tables.payments.userId, userId))).toEqual([]);
+
+      // Deliberately leave both marker updates in the same batch; the
+      // server orders unskip before record, even with UUID-sorted Outbox.
+      vi.setSystemTime(new Date("2026-09-06T00:03:00.000Z"));
+      await deviceB.setRecurringOccurrenceSkipped(ruleId, day, false);
+      vi.setSystemTime(new Date("2026-09-06T00:04:00.000Z"));
+      const recorded = await execute("2026-09-06T00:04:00.000Z");
+      expect(recorded.map((payment) => payment.id)).toEqual(rejected.map((payment) => payment.id));
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      expect(await deviceA.trySync(userId)).toBe("synced");
+      expect((await deviceA.listPayments()).map((payment) => payment.id)).toEqual(recorded.map((payment) => payment.id));
+      expect((await deviceB.listPayments()).map((payment) => payment.id)).toEqual(recorded.map((payment) => payment.id));
+      expect((await deviceA.getRecurringOccurrenceSkip(markerId))?.recordedPaymentIds).toEqual(recorded.map((payment) => payment.id));
+    } finally {
+      fetchMock.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the original preset line order through retries, sync, edits and reloads", async () => {
     const fetchMock = mockSyncTransport();
     try {
@@ -1124,7 +1314,7 @@ integrationDescribe("authenticated sync push", () => {
       expect((await deviceB.getPayment(initialPayment.id))?.isSecret).toBe(true);
       expect(await deviceB.getGroup(group.id)).toEqual(await deviceA.getGroup(group.id));
       expect(await deviceB.getPaymentPreset(preset.id)).toEqual(preset);
-      expect(await deviceB.getRecurringPayment(recurring.id)).toEqual(recurring);
+      expect(await deviceB.getRecurringPayment(recurring.id)).toEqual({ ...recurring, presetId: null });
       expect(await deviceB.getRecurringOccurrenceSkip(recurringSkipId)).toMatchObject({ isSkipped: true });
       expect(await deviceB.getCategory(category.id)).toEqual(category);
       expect(await deviceB.getPaymentMethod(method.id)).toEqual(await deviceA.getPaymentMethod(method.id));

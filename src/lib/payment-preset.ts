@@ -2,6 +2,24 @@ import type { Category, Group, Payment, PaymentPreset, PaymentMethod } from "./t
 
 export const MAX_PRESET_ITEMS = 30;
 
+/** Confirmations are valid only for the exact revision and ordered lines shown. */
+export function isSamePresetRevision(current: PaymentPreset, snapshot: PaymentPreset): boolean {
+  return current.id === snapshot.id &&
+    current.name === snapshot.name &&
+    current.isActive === snapshot.isActive &&
+    current.deletedAt === snapshot.deletedAt &&
+    current.updatedAt === snapshot.updatedAt &&
+    current.statusUpdatedAt === snapshot.statusUpdatedAt &&
+    current.items.length === snapshot.items.length &&
+    current.items.every((item, index) => {
+      const confirmed = snapshot.items[index];
+      return confirmed !== undefined && item.id === confirmed.id && item.title === confirmed.title &&
+        item.amount === confirmed.amount && item.paymentMethodId === confirmed.paymentMethodId &&
+        item.groupId === confirmed.groupId && item.categoryId === confirmed.categoryId &&
+        item.isSecret === confirmed.isSecret;
+    });
+}
+
 export const presetPaymentId = (executionId: string, itemId: string) => `preset:${executionId}:${itemId}`;
 
 export type PresetReferences = {
