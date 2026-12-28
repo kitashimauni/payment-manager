@@ -1244,8 +1244,8 @@ export function executeRecurringPresetOccurrence({
           }
           // Every line must have been shown in the confirmation, including
           // explicitly excluded ones. Never default a missing line to included.
-          if (items.length !== storedPreset.items.length ||
-              items.some((item, index) => item.itemId !== storedPreset.items[index].id)) {
+          if (items.length !== preset.items.length ||
+              items.some((item, index) => item.itemId !== preset.items[index].id)) {
             throw new Error("プリセットの全明細を確認し直してください。");
           }
           if (marker?.isSkipped || marker?.recordedPaymentIds?.length ||
