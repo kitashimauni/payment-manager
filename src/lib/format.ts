@@ -7,7 +7,7 @@ export const yen = new Intl.NumberFormat("ja-JP", {
   maximumFractionDigits: 0,
 });
 
-export function formatYen(amount: number) {
+export function formatYen(amount: number | bigint) {
   return yen.format(amount);
 }
 

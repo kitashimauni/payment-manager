@@ -9,6 +9,7 @@ import { Toast } from "@/components/toast";
 import { AmountInput } from "@/components/amount-input";
 import { OfflineAwareLink } from "@/components/offline-aware-link";
 import { warmOfflineRoutes } from "@/lib/pwa";
+import { parsePaymentAmount } from "@/lib/payment-amount";
 
 export default function PaymentDetailPage() {
   const params = useParams<{ id: string }>();
@@ -31,8 +32,9 @@ export default function PaymentDetailPage() {
   const [loading, setLoading] = useState(true);
   const formDirtyRef = useRef(false);
 
+  const numericAmount = parsePaymentAmount(amount);
   formDirtyRef.current = payment
-    ? Number(amount) !== payment.amount ||
+    ? numericAmount !== payment.amount ||
       title !== (payment.title ?? "") ||
       methodId !== payment.paymentMethodId ||
       groupId !== (payment.groupId ?? "") ||
@@ -91,7 +93,7 @@ export default function PaymentDetailPage() {
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!payment || !Number.isSafeInteger(Number(amount)) || Number(amount) <= 0 || !methodId || !paidAt) return;
+    if (!payment || numericAmount === null || !methodId || !paidAt) return;
     if (groupId && groupId !== payment.groupId && !groups.some((group) => group.id === groupId && group.status === "active")) {
       setToast("このグループは利用できません。グループを選び直してください。");
       return;
@@ -102,7 +104,7 @@ export default function PaymentDetailPage() {
       setToast("支払日時を日本時間で入力してください。");
       return;
     }
-    const updated = { ...payment, amount: Number(amount), title: title.trim() || null, paymentMethodId: methodId, groupId: groupId || null, categoryId: categoryId || null, paidAt: nextPaidAt, isSecret, updatedAt: now() };
+    const updated = { ...payment, amount: numericAmount, title: title.trim() || null, paymentMethodId: methodId, groupId: groupId || null, categoryId: categoryId || null, paidAt: nextPaidAt, isSecret, updatedAt: now() };
     await savePayment(updated);
     setPayment(updated);
     setToast("変更を保存しました");
@@ -124,7 +126,7 @@ export default function PaymentDetailPage() {
       <div className="page-header"><div><div className="eyebrow">Edit payment</div><h1>支払いを編集</h1><p className="lede">名目・グループ・カテゴリは後から変更できます。</p></div></div>
       <form className="detail-card panel" onSubmit={submit}>
         <div className="form-grid">
-          <div className="field"><label className="field-label" htmlFor="edit-amount">金額（円）</label><AmountInput id="edit-amount" className="text-input amount-text-input" value={amount} onValueChange={setAmount} /></div>
+          <div className="field"><label className="field-label" htmlFor="edit-amount">金額（円）</label><AmountInput id="edit-amount" className="text-input amount-text-input" value={amount} onValueChange={setAmount} aria-invalid={amount !== "" && numericAmount === null} />{amount !== "" && numericAmount === null ? <span className="field-error">金額は0円以上の有効な整数で入力してください。</span> : null}</div>
           <div className="field"><label className="field-label" htmlFor="edit-method">支払い方法</label><select id="edit-method" className="select-input" value={methodId} onChange={(event) => setMethodId(event.target.value)}>{methods.map((method) => <option value={method.id} key={method.id}>{method.name}{!method.isActive ? "（アーカイブ）" : ""}</option>)}</select></div>
           <div className="field"><label className="field-label" htmlFor="edit-title">名目（任意）</label><input id="edit-title" className="text-input" maxLength={200} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="昼食、コンビニ…" /></div>
           <div className="field"><label className="field-label" htmlFor="edit-group">グループ（任意）</label><select id="edit-group" className="select-input" value={groupId} onChange={(event) => setGroupId(event.target.value)}><option value="">グループなし</option>{groups.filter((group) => group.status === "active" || group.id === payment.groupId).map((group) => <option value={group.id} key={group.id}>{group.name}{group.status === "archived" ? "（アーカイブ済み）" : ""}</option>)}</select></div>
@@ -133,7 +135,7 @@ export default function PaymentDetailPage() {
         </div>
         <label className="secret-option" htmlFor="edit-payment-secret"><input id="edit-payment-secret" type="checkbox" checked={isSecret} onChange={(event) => setIsSecret(event.target.checked)} />シークレット支払い</label>
         <p className="helper-text secret-help">履歴では非表示。集計・同期・バックアップには含まれ、暗号化されません。</p>
-        <div className="form-actions"><button className="danger-button" type="button" onClick={() => void remove()}>削除</button><button className="primary-button" type="submit">変更を保存</button></div>
+        <div className="form-actions"><button className="danger-button" type="button" onClick={() => void remove()}>削除</button><button className="primary-button" type="submit" disabled={numericAmount === null || !methodId || !paidAt}>変更を保存</button></div>
       </form>
       {toast ? <Toast message={toast} /> : null}
     </div>

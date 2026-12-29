@@ -73,6 +73,17 @@ describe("authenticated push payload validation", () => {
     expect(settingsOperation.payload).toMatchObject({ id: "local", currentGroupId: null });
   });
 
+  it("accepts zero payment values and rejects invalid amounts", () => {
+    const upsert = (amount: unknown) =>
+      parsePushRequest({ operations: [operation({ payload: { ...operation().payload, amount } })] });
+    expect(upsert(0).operations[0]).toMatchObject({ payload: { amount: 0 } });
+    expect(upsert(Number.MAX_SAFE_INTEGER).operations[0])
+      .toMatchObject({ payload: { amount: Number.MAX_SAFE_INTEGER } });
+    for (const amount of [-1, 0.1, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, "", "0", null, undefined]) {
+      expect(() => upsert(amount)).toThrow("payload.amount");
+    }
+  });
+
   it("preserves whether a secret flag was explicitly supplied by a client", () => {
     const legacy = parsePushRequest({ operations: [operation()] }).operations[0];
     if (legacy.type !== "PAYMENT_UPSERT") throw new Error("expected payment");
@@ -184,9 +195,14 @@ describe("authenticated push payload validation", () => {
     expect(() => parsePushRequest({ operations: [
       operation({ id: "bad-preset", type: "PRESET_UPSERT", entityId: "preset-1", payload: { ...preset, items: [preset.items[0], preset.items[0]] } }),
     ] })).toThrow("duplicate IDs");
-    expect(() => parsePushRequest({ operations: [
-      operation({ id: "bad-preset", type: "PRESET_UPSERT", entityId: "preset-1", payload: { ...preset, items: [{ ...preset.items[0], amount: 0 }] } }),
-    ] })).toThrow("payload.items[0].amount");
+    const upsertAmount = (amount: unknown) => parsePushRequest({ operations: [
+      operation({ id: "preset-amount", type: "PRESET_UPSERT", entityId: "preset-1", payload: { ...preset, items: [{ ...preset.items[0], amount }] } }),
+    ] }).operations[0];
+    expect(upsertAmount(0)).toMatchObject({ payload: { items: [{ amount: 0 }] } });
+    expect(upsertAmount(Number.MAX_SAFE_INTEGER)).toMatchObject({ payload: { items: [{ amount: Number.MAX_SAFE_INTEGER }] } });
+    for (const amount of [-1, 0.1, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, "", "0", null, undefined]) {
+      expect(() => upsertAmount(amount)).toThrow("payload.items[0].amount");
+    }
   });
 
   it("validates recurring rules, calendar dates, and the linked occurrence pair", () => {
@@ -214,6 +230,15 @@ describe("authenticated push payload validation", () => {
     expect(linked).toMatchObject({ payload: { recurringPaymentId: "rule-1", recurringOccurrenceDate: "2024-02-29" } });
 
     expect(() => parsePushRequest({ operations: [upsert({ ...rule, amount: null })] })).toThrow("payload.amount");
+    expect(parsePushRequest({ operations: [upsert({ ...rule, amount: 0 })] }).operations[0])
+      .toMatchObject({ payload: { amountType: "fixed", amount: 0 } });
+    expect(parsePushRequest({ operations: [upsert({ ...rule, amount: Number.MAX_SAFE_INTEGER })] }).operations[0])
+      .toMatchObject({ payload: { amountType: "fixed", amount: Number.MAX_SAFE_INTEGER } });
+    expect(parsePushRequest({ operations: [upsert({ ...rule, amountType: "variable", amount: 0 })] }).operations[0])
+      .toMatchObject({ payload: { amountType: "variable", amount: 0 } });
+    for (const amount of [-1, 0.1, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, "", "0", undefined]) {
+      expect(() => parsePushRequest({ operations: [upsert({ ...rule, amount })] })).toThrow("payload.amount");
+    }
     for (const startDate of ["2025-02-29", "1969-12-31"]) {
       expect(() => parsePushRequest({ operations: [upsert({ ...rule, startDate })] })).toThrow("payload.startDate");
     }

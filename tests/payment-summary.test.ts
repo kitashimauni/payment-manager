@@ -36,6 +36,44 @@ const categories: Category[] = [
 ];
 
 describe("payment summary", () => {
+  it("adds and sorts exact totals above MAX_SAFE_INTEGER without rounding", () => {
+    const max = Number.MAX_SAFE_INTEGER;
+    const groupA = { groupId: "trip", categoryId: "food", paymentMethodId: "active-method" };
+    const groupB = { groupId: "work", categoryId: "transport", paymentMethodId: "archived-method" };
+    const summary = summarizePayments([
+      payment("max-a", { ...groupA, amount: max }),
+      payment("plus-one", { ...groupA, amount: 1 }),
+      payment("max-b", { ...groupB, amount: max }),
+      payment("plus-two", { ...groupB, amount: 2 }),
+    ], groups, paymentMethods, { fromDate: "2026-09-01", toDate: "2026-09-30" }, categories);
+
+    const larger = BigInt("9007199254740993");
+    const smaller = BigInt("9007199254740992");
+    expect(summary.total).toBe(BigInt("18014398509481985"));
+    expect(summary.count).toBe(4);
+    expect(summary.byGroup.map(({ id, total, count }) => [id, total, count])).toEqual([
+      ["work", larger, 2], ["trip", smaller, 2],
+    ]);
+    expect(summary.byCategory.map(({ id, total }) => [id, total])).toEqual([
+      ["transport", larger], ["food", smaller],
+    ]);
+    expect(summary.byPaymentMethod.map(({ id, total }) => [id, total])).toEqual([
+      ["archived-method", larger], ["active-method", smaller],
+    ]);
+  });
+
+  it("counts zero payments in the total and each breakdown, even a zero-only category", () => {
+    const summary = summarizePayments([
+      payment("regular", { amount: 500, groupId: "trip", categoryId: "food" }),
+      payment("free", { amount: 0, groupId: "work", categoryId: "transport", paymentMethodId: "archived-method" }),
+      payment("deleted-free", { amount: 0, deletedAt: "2026-09-10T12:00:00.000Z" }),
+    ], groups, paymentMethods, { fromDate: "2026-09-01", toDate: "2026-09-30" }, categories);
+    expect(summary).toMatchObject({ total: BigInt(500), count: 2 });
+    expect(summary.byGroup).toContainEqual({ id: "work", label: "出張", total: BigInt(0), count: 1 });
+    expect(summary.byCategory).toContainEqual({ id: "transport", label: "交通費（アーカイブ済み）", total: BigInt(0), count: 1 });
+    expect(summary.byPaymentMethod).toContainEqual({ id: "archived-method", label: "旧カード（アーカイブ済み）", total: BigInt(0), count: 1 });
+  });
+
   it("reports separate category totals including archived, unclassified and secret payments", () => {
     const summary = summarizePayments([
       payment("regular-food", { amount: 500, groupId: "trip", categoryId: "food" }),
@@ -44,14 +82,14 @@ describe("payment summary", () => {
       payment("unclassified", { amount: 200, groupId: "trip" }),
     ], groups, paymentMethods, { fromDate: "2026-09-01", toDate: "2026-09-30" }, categories);
 
-    expect(summary.total).toBe(4200);
+    expect(summary.total).toBe(BigInt(4200));
     expect(summary.count).toBe(4);
     expect(summary.byCategory).toEqual([
-      { id: "transport", label: "交通費（アーカイブ済み）", total: 2500, count: 1 },
-      { id: "food", label: "食費", total: 1500, count: 2 },
-      { id: "__no-category__", label: "未分類", total: 200, count: 1 },
+      { id: "transport", label: "交通費（アーカイブ済み）", total: BigInt(2500), count: 1 },
+      { id: "food", label: "食費", total: BigInt(1500), count: 2 },
+      { id: "__no-category__", label: "未分類", total: BigInt(200), count: 1 },
     ]);
-    expect(summary.byGroup).toContainEqual({ id: "trip", label: "京都旅行", total: 3200, count: 3 });
+    expect(summary.byGroup).toContainEqual({ id: "trip", label: "京都旅行", total: BigInt(3200), count: 3 });
   });
   it("includes hidden payments in total, count and all breakdowns", () => {
     const summary = summarizePayments([
@@ -59,10 +97,10 @@ describe("payment summary", () => {
       payment("secret", { amount: 2300, groupId: "trip", isSecret: true }),
     ], groups, paymentMethods, { fromDate: "2026-09-01", toDate: "2026-09-30" });
 
-    expect(summary.total).toBe(2800);
+    expect(summary.total).toBe(BigInt(2800));
     expect(summary.count).toBe(2);
-    expect(summary.byGroup).toContainEqual({ id: "trip", label: "京都旅行", total: 2800, count: 2 });
-    expect(summary.byPaymentMethod).toContainEqual({ id: "active-method", label: "PayPay", total: 2800, count: 2 });
+    expect(summary.byGroup).toContainEqual({ id: "trip", label: "京都旅行", total: BigInt(2800), count: 2 });
+    expect(summary.byPaymentMethod).toContainEqual({ id: "active-method", label: "PayPay", total: BigInt(2800), count: 2 });
   });
   it("calculates the total and count for the selected month", () => {
     const payments = [
@@ -73,7 +111,7 @@ describe("payment summary", () => {
     ];
 
     expect(summarizePayments(payments, groups, paymentMethods, { fromDate: "2026-09-01", toDate: "2026-09-30" })).toMatchObject({
-      total: 3000,
+      total: BigInt(3000),
       count: 2,
     });
   });
@@ -86,13 +124,13 @@ describe("payment summary", () => {
     ], groups, paymentMethods, { fromDate: "2026-09-01", toDate: "2026-09-30" });
 
     expect(summary.byGroup).toEqual([
-      { id: "trip", label: "京都旅行", total: 1500, count: 1 },
-      { id: "work", label: "出張", total: 1000, count: 1 },
-      { id: "__no-group__", label: "グループなし", total: 500, count: 1 },
+      { id: "trip", label: "京都旅行", total: BigInt(1500), count: 1 },
+      { id: "work", label: "出張", total: BigInt(1000), count: 1 },
+      { id: "__no-group__", label: "グループなし", total: BigInt(500), count: 1 },
     ]);
     expect(summary.byPaymentMethod).toEqual([
-      { id: "active-method", label: "PayPay", total: 2500, count: 2 },
-      { id: "archived-method", label: "旧カード（アーカイブ済み）", total: 500, count: 1 },
+      { id: "active-method", label: "PayPay", total: BigInt(2500), count: 2 },
+      { id: "archived-method", label: "旧カード（アーカイブ済み）", total: BigInt(500), count: 1 },
     ]);
   });
 

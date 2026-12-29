@@ -23,6 +23,7 @@ import { formatDateTimeInput, formatYen, parseJapanDateTimeInput } from "@/lib/f
 import { isSamePresetRevision, presetExecutionError, resolvePresetItems } from "@/lib/payment-preset";
 import { isCivilDate, nextOccurrenceDate, occurrencesThrough, recurringPaymentId, todayInJapan } from "@/lib/recurring";
 import { isPaymentVisible } from "@/lib/payment-search";
+import { isPaymentAmount, parsePaymentAmount } from "@/lib/payment-amount";
 import type { Category, Group, Payment, PaymentMethod, PaymentPreset, RecurringOccurrenceSkip, RecurringPayment, RecurringSchedule } from "@/lib/types";
 import { OfflineAwareLink } from "@/components/offline-aware-link";
 import { useSyncIdentity } from "@/components/sync-identity-provider";
@@ -256,7 +257,7 @@ export default function RecurringPage() {
     paymentMethods: methods, groups, categories,
   }, Object.fromEntries(selectedPreset.items.map((item) => [item.id, {
     included: presetRunIncluded[item.id] === true,
-    amount: Number(presetRunAmounts[item.id] ?? ""),
+    amount: parsePaymentAmount(presetRunAmounts[item.id] ?? "") ?? Number.NaN,
   }]))) : [], [selectedPreset, methods, groups, categories, presetRunIncluded, presetRunAmounts]);
   const presetRunPaidAt = parseJapanDateTimeInput(presetRunDateTime);
   const presetRunError = !selectedPreset || !currentPreset || !currentPreset.isActive || currentPreset.deletedAt ||
@@ -295,9 +296,9 @@ export default function RecurringPage() {
     event.preventDefault();
     if (busy) return;
     const name = draft.name.trim();
-    const amount = draft.amount ? Number(draft.amount) : null;
+    const amount = parsePaymentAmount(draft.amount);
     if (!name || name.length > 80) return setError("ルール名は1〜80文字で入力してください。");
-    if (amount !== null && (!Number.isSafeInteger(amount) || amount <= 0)) return setError("金額は1円以上の整数で入力してください。");
+    if (draft.amount !== "" && amount === null) return setError("金額は0円以上の有効な整数で入力してください。");
     if (draft.amountType === "fixed" && amount === null && !draft.presetId) return setError("固定額のルールには金額が必要です。");
     if (draft.presetId && (!presets.some((preset) => preset.id === draft.presetId && preset.isActive && !preset.deletedAt) || draft.recordingMode !== "confirm")) {
       return setError("利用可能なプリセットを選び、確認して記録にしてください。");
@@ -372,9 +373,9 @@ export default function RecurringPage() {
 
   async function recordOccurrence(item: DueOccurrence, actualAmount?: string) {
     if (busy) return;
-    const amount = item.rule.amountType === "fixed" ? item.rule.amount : Number(actualAmount ?? "");
-    if (!Number.isSafeInteger(amount) || amount === null || amount <= 0) {
-      return setError("今回の実際の支払金額を1円以上の整数で入力してください。");
+    const amount = item.rule.amountType === "fixed" ? item.rule.amount : parsePaymentAmount(actualAmount ?? "");
+    if (!isPaymentAmount(amount)) {
+      return setError("今回の実際の支払金額を0円以上の有効な整数で入力してください。");
     }
     if (!item.rule.isActive || item.rule.deletedAt) return setError("停止中のルールからは記録できません。");
     setBusy(true);
@@ -483,7 +484,7 @@ export default function RecurringPage() {
             <span className={rule.recordingMode === "automatic" ? "tag" : "tag recurring-confirm-tag"}>{rule.recordingMode === "automatic" ? "自動記録" : "確認して記録"}</span>
             {!rule.isActive || rule.deletedAt ? <span className="tag recurring-stopped-tag">{rule.deletedAt ? "削除済み" : "停止中"}</span> : null}
           </div>
-          <strong className="recurring-rule-price">{rule.presetId ? `プリセット：${presets.find((preset) => preset.id === rule.presetId)?.name ?? "利用不可"}` : rule.amountType === "fixed" ? formatYen(rule.amount ?? 0) : rule.amount ? `見込み ${formatYen(rule.amount)}` : "金額は都度入力"}</strong>
+          <strong className="recurring-rule-price">{rule.presetId ? `プリセット：${presets.find((preset) => preset.id === rule.presetId)?.name ?? "利用不可"}` : rule.amountType === "fixed" ? formatYen(rule.amount ?? 0) : rule.amount !== null ? `見込み ${formatYen(rule.amount)}` : "金額は都度入力"}</strong>
         </div>
         <dl className="recurring-rule-details">
           <div><dt>周期</dt><dd>{scheduleLabel(rule)}</dd></div>
@@ -531,7 +532,7 @@ export default function RecurringPage() {
         {draft.presetId ? <p className="helper-text">プリセットの明細ごとに金額・支払い方法を設定します。定期予定では確認後にまとめて記録します。</p> : null}
         {!draft.presetId ? <div className="recurring-form-grid">
           <label className="field" htmlFor="recurring-amount-type"><span className="field-label">金額の区分</span><select id="recurring-amount-type" className="select-input" value={draft.amountType} onChange={(event) => { const amountType = event.target.value as RuleDraft["amountType"]; setDraft((current) => ({ ...current, amountType, recordingMode: amountType === "variable" ? "confirm" : current.recordingMode })); }} disabled={busy}><option value="fixed">固定額</option><option value="variable">変動額</option></select></label>
-          <label className="field" htmlFor="recurring-amount"><span className="field-label">{draft.amountType === "fixed" ? "毎回の金額（円）" : "見込み額（円・任意）"}</span><input id="recurring-amount" className="text-input" type="text" inputMode="numeric" pattern="[0-9]*" value={draft.amount} onChange={(event) => setField("amount", event.target.value.replace(/[^0-9]/g, ""))} placeholder={draft.amountType === "fixed" ? "例：980" : "変動する場合は空欄でも可"} required={draft.amountType === "fixed"} disabled={busy} /></label>
+          <label className="field" htmlFor="recurring-amount"><span className="field-label">{draft.amountType === "fixed" ? "毎回の金額（円）" : "見込み額（円・任意）"}</span><input id="recurring-amount" className="text-input" type="text" inputMode="numeric" pattern="[0-9]*" value={draft.amount} onChange={(event) => setField("amount", event.target.value)} placeholder={draft.amountType === "fixed" ? "例：980" : "変動する場合は空欄でも可"} required={draft.amountType === "fixed"} disabled={busy} /></label>
         </div> : null}
         <p className="helper-text recurring-mode-help">{draft.presetId ? "選んだプリセットの明細を予定日に確認して記録します。記録しない日はスキップできます。" : draft.recordingMode === "automatic" ? "固定額を予定日にサーバーで自動記録します。実際の決済の有無は確認しません。" : "予定日に候補を表示し、記録またはスキップするまでPaymentは作成しません。変動額は実額を入力して記録します。"}</p>
         <div className="recurring-form-grid">
@@ -611,11 +612,11 @@ export default function RecurringPage() {
       <div className="panel-heading"><h2 id="recurring-pending-heading">確認待ちの予定</h2><span className="helper-text">{pendingConfirm.length}件</span></div>
       <p className="helper-text">記録するまでPaymentは作成されません。スキップした回は未確認に戻らず、schedulerも記録しません。</p>
       {pendingConfirm.length === 0 ? <div className="empty-state">確認待ちの予定はありません。</div> : <div className="recurring-occurrence-list">{pendingConfirm.slice(0, 30).map((item) => <article className="recurring-occurrence" key={item.paymentId}>
-        <div><strong>{item.rule.name}</strong><span className="helper-text">{formatDate(item.date)}　{scheduleLabel(item.rule)}{item.rule.amountType === "fixed" ? ` · ${formatYen(item.rule.amount ?? 0)}` : item.rule.amount ? ` · 見込み ${formatYen(item.rule.amount)}` : ""}</span></div>
+        <div><strong>{item.rule.name}</strong><span className="helper-text">{formatDate(item.date)}　{scheduleLabel(item.rule)}{item.rule.amountType === "fixed" ? ` · ${formatYen(item.rule.amount ?? 0)}` : item.rule.amount !== null ? ` · 見込み ${formatYen(item.rule.amount)}` : ""}</span></div>
         <div className="recurring-occurrence-actions">
           {item.rule.presetId ? <button className="secondary-button" type="button" disabled={busy} onClick={() => openPresetOccurrence(item)}>明細を確認して記録</button> : item.rule.amountType === "variable" ? <form className="recurring-record-form" onSubmit={(event) => { event.preventDefault(); void recordOccurrence(item, actualAmounts[item.paymentId]); }}>
-            <input className="text-input" aria-label={`${item.rule.name} ${item.date} の実額`} inputMode="numeric" type="text" pattern="[0-9]*" placeholder="実際の金額（円）" required disabled={busy} value={actualAmounts[item.paymentId] ?? ""} onChange={(event) => setActualAmounts((current) => ({ ...current, [item.paymentId]: event.target.value.replace(/[^0-9]/g, "") }))} />
-            <button className="secondary-button" disabled={busy} type="submit">金額を確認して記録</button>
+            <input className="text-input" aria-label={`${item.rule.name} ${item.date} の実額`} inputMode="numeric" type="text" pattern="[0-9]*" placeholder="実際の金額（円）" required disabled={busy} value={actualAmounts[item.paymentId] ?? ""} onChange={(event) => setActualAmounts((current) => ({ ...current, [item.paymentId]: event.target.value }))} />
+            <button className="secondary-button" disabled={busy || parsePaymentAmount(actualAmounts[item.paymentId] ?? "") === null} type="submit">金額を確認して記録</button>
           </form> : <button type="button" className="secondary-button" disabled={busy} onClick={() => void recordOccurrence(item)}>記録する</button>}
           <button type="button" className="small-button ghost" disabled={busy} onClick={() => void toggleOccurrenceSkip(item, true)}>スキップ</button>
         </div>
@@ -640,7 +641,7 @@ export default function RecurringPage() {
           <input className="text-input" inputMode="numeric" type="text" pattern="[0-9]*"
             aria-label={`${item.title} の今回の金額`} value={presetRunAmounts[item.itemId] ?? ""}
             disabled={busy || !item.included} onChange={(event) => setPresetRunAmounts((previous) => ({
-              ...previous, [item.itemId]: event.target.value.replace(/[^0-9]/g, ""),
+              ...previous, [item.itemId]: event.target.value,
             }))} />
           {item.error ? <span className="error-text">{item.error}</span> : null}
           {item.warnings.map((warning) => <span className="helper-text" key={warning}>{warning}</span>)}

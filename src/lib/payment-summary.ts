@@ -9,12 +9,12 @@ export type SummaryPeriod = {
 export type PaymentSummaryRow = {
   id: string;
   label: string;
-  total: number;
+  total: bigint;
   count: number;
 };
 
 export type PaymentSummary = {
-  total: number;
+  total: bigint;
   count: number;
   byGroup: PaymentSummaryRow[];
   byCategory: PaymentSummaryRow[];
@@ -44,10 +44,15 @@ function localDateKey(value: string) {
 }
 
 function sortRows(rows: PaymentSummaryRow[]) {
-  return rows.sort((left, right) => right.total - left.total || right.count - left.count || left.label.localeCompare(right.label, "ja"));
+  return rows.sort((left, right) => {
+    // A sort comparator must return a number, not a bigint. Compare exactly
+    // and only use counts/labels to break ties.
+    if (left.total !== right.total) return left.total > right.total ? -1 : 1;
+    return right.count - left.count || left.label.localeCompare(right.label, "ja");
+  });
 }
 
-function addToRow(rows: Map<string, PaymentSummaryRow>, id: string, label: string, amount: number) {
+function addToRow(rows: Map<string, PaymentSummaryRow>, id: string, label: string, amount: bigint) {
   const current = rows.get(id);
   if (current) {
     current.total += amount;
@@ -67,7 +72,7 @@ export function summarizePayments(
   const groupRows = new Map<string, PaymentSummaryRow>();
   const categoryRows = new Map<string, PaymentSummaryRow>();
   const methodRows = new Map<string, PaymentSummaryRow>();
-  let total = 0;
+  let total = BigInt(0);
   let count = 0;
 
   payments.forEach((payment) => {
@@ -75,11 +80,12 @@ export function summarizePayments(
     const paidDate = localDateKey(payment.paidAt);
     if (!paidDate || paidDate < period.fromDate || paidDate > period.toDate) return;
 
-    total += payment.amount;
+    const amount = BigInt(payment.amount);
+    total += amount;
     count += 1;
 
     const group = payment.groupId ? groups.find((item) => item.id === payment.groupId) : undefined;
-    addToRow(groupRows, payment.groupId ?? "__no-group__", group?.name ?? (payment.groupId ? "不明なグループ" : "グループなし"), payment.amount);
+    addToRow(groupRows, payment.groupId ?? "__no-group__", group?.name ?? (payment.groupId ? "不明なグループ" : "グループなし"), amount);
 
     const category = payment.categoryId ? categories.find((item) => item.id === payment.categoryId) : undefined;
     const categoryLabel = !payment.categoryId
@@ -87,13 +93,13 @@ export function summarizePayments(
       : category
         ? `${category.name}${!category.isActive || category.deletedAt ? "（アーカイブ済み）" : ""}`
         : "不明なカテゴリ";
-    addToRow(categoryRows, payment.categoryId ?? "__no-category__", categoryLabel, payment.amount);
+    addToRow(categoryRows, payment.categoryId ?? "__no-category__", categoryLabel, amount);
 
     const method = paymentMethods.find((item) => item.id === payment.paymentMethodId);
     const methodLabel = method
       ? `${method.name}${!method.isActive || method.deletedAt ? "（アーカイブ済み）" : ""}`
       : "不明な方法";
-    addToRow(methodRows, payment.paymentMethodId, methodLabel, payment.amount);
+    addToRow(methodRows, payment.paymentMethodId, methodLabel, amount);
   });
 
   return {

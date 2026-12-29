@@ -70,7 +70,7 @@ export function PaymentList({
   );
 }
 
-export function PaymentDateHeading({ value, total }: { value: string; total: number }) {
+export function PaymentDateHeading({ value, total }: { value: string; total: bigint }) {
   return (
     <h3 className="date-heading">
       <span>{formatDate(value)}</span>

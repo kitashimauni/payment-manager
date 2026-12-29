@@ -1,3 +1,4 @@
+import { isPaymentAmount } from "./payment-amount";
 import type { Category, Group, Payment, PaymentPreset, PaymentMethod } from "./types";
 
 export const MAX_PRESET_ITEMS = 30;
@@ -72,7 +73,7 @@ export function resolvePresetItems(
 
     if (included) {
       if (!item.title.trim()) error = "明細名を入力してください。";
-      else if (!Number.isSafeInteger(amount) || amount <= 0) error = "金額は1円以上の整数で入力してください。";
+      else if (!isPaymentAmount(amount)) error = "金額は0円以上の整数で入力してください。";
       else if (!method) error = `支払い方法が見つかりません（${item.title}）。`;
       else if (!usableMethod(method)) error = `支払い方法「${method.name}」はアーカイブ済みです。プリセットを編集してください。`;
 

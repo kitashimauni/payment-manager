@@ -15,6 +15,7 @@ import type {
 import { defaultPaymentMethods } from "./default-payment-methods";
 import { paymentMethodDrafts, type PaymentMethodDraft } from "./payment-method-draft";
 import { comparePayments, normalizePayment } from "./payment";
+import { isPaymentAmount } from "./payment-amount";
 import { buildPresetPayments, isSamePresetRevision, resolvePresetItems, type ResolvedPresetItem } from "./payment-preset";
 import { defaultRecordingMode, isCivilDate, isRecurringFrequency, isRecurringSchedule, occurrencesThrough, recurringOccurrenceSkipId, recurringPaymentId } from "./recurring";
 import { parseSyncPullResponse, parseSyncPushResponse } from "./sync";
@@ -707,6 +708,7 @@ export function getPayment(id: string) {
 }
 
 export function savePayment(payment: Payment) {
+  if (!isPaymentAmount(payment.amount)) return Promise.reject(new Error("金額は0円以上の整数で入力してください。"));
   const normalized = normalizePayment(payment);
   if (Boolean(normalized.recurringPaymentId) !== Boolean(normalized.recurringOccurrenceDate)) {
     return Promise.reject(new Error("定期支払いの予定回IDと予定日は両方必要です。"));
@@ -895,6 +897,9 @@ export function getRecurringPayment(id: string) {
 }
 
 export function saveRecurringPayment(rule: RecurringPayment, expectedUpdatedAt?: string) {
+  if (rule.amount === null ? rule.amountType === "fixed" : !isPaymentAmount(rule.amount)) {
+    return Promise.reject(new Error("金額は0円以上の整数で入力してください。"));
+  }
   if (!isRecurringFrequency(rule.frequency) || !isRecurringSchedule(rule.frequency, rule.schedule)) {
     return Promise.reject(new Error("繰り返しの設定が正しくありません。"));
   }
@@ -1048,6 +1053,9 @@ export function getPaymentPreset(id: string) {
  * name/items are applied; archive state always follows the latest row.
  */
 export function savePaymentPreset(preset: PaymentPreset) {
+  if (preset.items.some((item) => !isPaymentAmount(item.amount))) {
+    return Promise.reject(new Error("金額は0円以上の整数で入力してください。"));
+  }
   return runWriteTransaction<PaymentPreset>(["paymentPresets", "outbox"], (transaction, complete, fail) => {
     const store = transaction.objectStore("paymentPresets");
     const request = store.get(preset.id);

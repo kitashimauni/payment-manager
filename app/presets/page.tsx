@@ -14,6 +14,7 @@ import {
 } from "@/lib/db";
 import { formatYen } from "@/lib/format";
 import { MAX_PRESET_ITEMS } from "@/lib/payment-preset";
+import { parsePaymentAmount, sumPaymentAmounts } from "@/lib/payment-amount";
 import type { Category, Group, PaymentMethod, PaymentPreset } from "@/lib/types";
 import { OfflineAwareLink } from "@/components/offline-aware-link";
 
@@ -130,21 +131,23 @@ export default function PresetsPage() {
     const name = draft.name.trim();
     if (!name || name.length > 80) return setError("プリセット名は1〜80文字で入力してください。");
     if (draft.items.length === 0 || draft.items.length > MAX_PRESET_ITEMS) return setError(`明細は1〜${MAX_PRESET_ITEMS}件にしてください。`);
-    const items = draft.items.map((item, index) => {
-      const amount = Number(item.amount);
-      return {
+    const items: PaymentPreset["items"] = [];
+    for (const [index, item] of draft.items.entries()) {
+      const title = item.title.trim();
+      const amount = parsePaymentAmount(item.amount);
+      if (!title || title.length > 200 || amount === null || !item.paymentMethodId) {
+        return setError(`明細${index + 1}の名称・金額（0円以上の整数）・支払い方法を確認してください。`);
+      }
+      items.push({
         id: item.id,
-        title: item.title.trim(),
+        title,
         amount,
         paymentMethodId: item.paymentMethodId,
         groupId: item.groupId || null,
         categoryId: item.categoryId || null,
         isSecret: item.isSecret,
-        index,
-      };
-    });
-    const invalid = items.find((item) => !item.title || item.title.length > 200 || !Number.isSafeInteger(item.amount) || item.amount <= 0 || !item.paymentMethodId);
-    if (invalid) return setError(`明細${invalid.index + 1}の名称・金額・支払い方法を確認してください。`);
+      });
+    }
     if (items.some((item) => !methods.some((method) => method.id === item.paymentMethodId))) return setError("利用できない支払い方法が含まれています。選び直してください。");
     if (items.some((item) => item.groupId && !groups.some((group) => group.id === item.groupId))) return setError("利用できないグループが含まれています。選び直してください。");
     if (items.some((item) => item.categoryId && !categories.some((category) => category.id === item.categoryId))) return setError("利用できないカテゴリが含まれています。選び直してください。");
@@ -156,7 +159,7 @@ export default function PresetsPage() {
     const preset: PaymentPreset = {
       id: existing?.id ?? uuid(),
       name,
-      items: items.map(({ index: _index, ...item }) => item),
+      items,
       isActive: existing?.isActive ?? true,
       statusUpdatedAt: existing?.statusUpdatedAt ?? timestamp,
       createdAt: existing?.createdAt ?? timestamp,
@@ -197,7 +200,7 @@ export default function PresetsPage() {
   }
 
   function presetCard(preset: PaymentPreset) {
-    const total = preset.items.reduce((sum, item) => sum + item.amount, 0);
+    const total = sumPaymentAmounts(preset.items);
     return <article className={preset.isActive && !preset.deletedAt ? "preset-card" : "preset-card preset-card-archived"} key={preset.id}>
       <div className="preset-card-main">
         <div>
@@ -246,7 +249,7 @@ export default function PresetsPage() {
               <legend>明細{index + 1}</legend>
               <div className="preset-item-grid">
                 <label className="field"><span className="field-label">名称</span><input className="text-input" value={item.title} maxLength={200} placeholder="例：行き・電車" aria-label={`明細${index + 1}の名称`} required disabled={busy} onChange={(event) => setItem(item.id, (current) => ({ ...current, title: event.target.value }))} /></label>
-                <label className="field"><span className="field-label">金額（円）</span><input className="text-input" inputMode="numeric" pattern="[0-9]*" value={item.amount} placeholder="例：210" aria-label={`明細${index + 1}の金額`} required disabled={busy} onChange={(event) => setItem(item.id, (current) => ({ ...current, amount: event.target.value.replace(/[^0-9]/g, "") }))} /></label>
+                <label className="field"><span className="field-label">金額（円）</span><input className="text-input" inputMode="numeric" pattern="[0-9]*" value={item.amount} placeholder="例：210" aria-label={`明細${index + 1}の金額`} required disabled={busy} onChange={(event) => setItem(item.id, (current) => ({ ...current, amount: event.target.value }))} /></label>
                 <label className="field"><span className="field-label">支払い方法</span><select className="select-input" value={item.paymentMethodId} aria-label={`明細${index + 1}の支払い方法`} required disabled={busy} onChange={(event) => setItem(item.id, (current) => ({ ...current, paymentMethodId: event.target.value }))}><option value="">選択してください</option>{selectableMethods.map((method) => <option value={method.id} key={method.id}>{method.name}{!method.isActive || method.deletedAt ? "（アーカイブ済み）" : ""}</option>)}</select></label>
                 <label className="field"><span className="field-label">グループ（任意）</span><select className="select-input" value={item.groupId} aria-label={`明細${index + 1}のグループ`} disabled={busy} onChange={(event) => setItem(item.id, (current) => ({ ...current, groupId: event.target.value }))}><option value="">なし</option>{selectableGroups.map((group) => <option value={group.id} key={group.id}>{group.name}{group.status === "archived" ? "（アーカイブ済み・実行時はなし）" : ""}</option>)}</select></label>
                 <label className="field"><span className="field-label">カテゴリ（任意）</span><select className="select-input" value={item.categoryId} aria-label={`明細${index + 1}のカテゴリ`} disabled={busy} onChange={(event) => setItem(item.id, (current) => ({ ...current, categoryId: event.target.value }))}><option value="">未分類</option>{selectableCategories.map((category) => <option value={category.id} key={category.id}>{category.name}{!category.isActive || category.deletedAt ? "（アーカイブ済み・実行時は未分類）" : ""}</option>)}</select></label>

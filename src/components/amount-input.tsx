@@ -78,6 +78,14 @@ export function AmountInput({ value, onValueChange, fitToWidth = false, ...props
 
   function handleChange(event: ChangeEvent<HTMLInputElement>) {
     const displayed = event.currentTarget.value;
+    // A pasted negative or fractional amount must not silently become a
+    // different positive amount. Keep invalid input so the form can reject it.
+    if (!/^[0-9,]*$/.test(displayed)) {
+      if (pendingFrame.current !== null) window.cancelAnimationFrame(pendingFrame.current);
+      pendingFrame.current = null;
+      onValueChange(displayed.replace(/,/g, ""));
+      return;
+    }
     const caret = event.currentTarget.selectionStart ?? displayed.length;
     update(amountDigits(displayed), amountDigits(displayed.slice(0, caret)).length);
   }
@@ -85,7 +93,7 @@ export function AmountInput({ value, onValueChange, fitToWidth = false, ...props
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     const input = event.currentTarget;
     const start = input.selectionStart;
-    if (start === null || start !== input.selectionEnd) return;
+    if (start === null || start !== input.selectionEnd || !/^[0-9]*$/.test(value)) return;
 
     // Deleting a grouping comma should delete the adjacent digit in one press.
     if (event.key === "Backspace" && input.value[start - 1] === ",") {
@@ -105,7 +113,7 @@ export function AmountInput({ value, onValueChange, fitToWidth = false, ...props
       ref={inputRef}
       type="text"
       inputMode="numeric"
-      value={formatAmountInput(value)}
+      value={/^[0-9]*$/.test(value) ? formatAmountInput(value) : value}
       onChange={handleChange}
       onKeyDown={handleKeyDown}
     />

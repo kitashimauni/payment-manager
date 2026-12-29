@@ -37,6 +37,22 @@ function preset(overrides: Partial<PaymentPreset> = {}): PaymentPreset {
 }
 
 describe("payment preset execution", () => {
+  it("creates zero-valued included lines from definitions and overrides but not excluded lines", () => {
+    const definition = preset();
+    definition.items[0].amount = 0;
+    const refs = { paymentMethods: methods, groups, categories };
+    const resolved = resolvePresetItems(definition, refs, { back: { amount: 0 } });
+    expect(presetExecutionError(resolved)).toBeNull();
+    expect(buildPresetPayments({ items: resolved, executionId: "zero", paidAt: timestamp, timestamp })
+      .map(({ amount }) => amount)).toEqual([0, 0]);
+    const excluded = resolvePresetItems(definition, refs, { back: { included: false, amount: NaN } });
+    expect(buildPresetPayments({ items: excluded, executionId: "one-zero", paidAt: timestamp, timestamp })).toHaveLength(1);
+    for (const amount of [NaN, Infinity, -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      const invalid = resolvePresetItems(definition, refs, { out: { amount } });
+      expect(presetExecutionError(invalid)).toContain("0円以上");
+    }
+  });
+
   it("resolves active references and applies temporary amount overrides", () => {
     const resolved = resolvePresetItems(preset(), { paymentMethods: methods, groups, categories }, {
       out: { amount: 300 },

@@ -203,7 +203,8 @@ export const recurringPayments = pgTable(
     id: text("id").notNull(),
     userId: text("user_id").notNull(),
     name: varchar("name", { length: 80 }).notNull(),
-    amount: integer("amount"),
+    // Store the entire non-negative JS safe integer range, as with Payment.
+    amount: bigint("amount", { mode: "number" }),
     amountType: recurringAmountType("amount_type").notNull(),
     recordingMode: recurringRecordingMode("recording_mode").notNull().default("automatic"),
     presetId: text("preset_id"),
@@ -245,7 +246,7 @@ export const recurringPayments = pgTable(
     index("recurring_payments_user_sync_version_idx").on(table.userId, table.syncVersion),
     index("recurring_payments_user_active_idx").on(table.userId, table.isActive),
     check("recurring_payments_name_not_blank", sql`length(btrim(${table.name})) > 0`),
-    check("recurring_payments_amount_valid", sql`(${table.amountType} = 'fixed' AND ${table.amount} > 0) OR (${table.amountType} = 'variable' AND (${table.amount} IS NULL OR ${table.amount} > 0))`),
+    check("recurring_payments_amount_valid", sql`(${table.amountType} = 'fixed' AND ${table.amount} IS NOT NULL AND ${table.amount} BETWEEN 0 AND 9007199254740991) OR (${table.amountType} = 'variable' AND (${table.amount} IS NULL OR ${table.amount} BETWEEN 0 AND 9007199254740991))`),
     check("recurring_payments_recording_mode_valid", sql`${table.amountType} = 'fixed' OR ${table.recordingMode} = 'confirm'`),
     check("recurring_preset_confirm_only", sql`${table.presetId} IS NULL OR ${table.recordingMode} = 'confirm'`),
     check("recurring_payments_schedule_interval_valid", sql`${table.schedule} IS NULL OR (
@@ -294,7 +295,7 @@ export const payments = pgTable(
   {
     id: text("id").notNull(),
     userId: text("user_id").notNull(),
-    amount: integer("amount").notNull(),
+    amount: bigint("amount", { mode: "number" }).notNull(),
     paymentMethodId: text("payment_method_id").notNull(),
     title: varchar("title", { length: 200 }),
     isSecret: boolean("is_secret").notNull().default(false),
@@ -342,7 +343,7 @@ export const payments = pgTable(
     uniqueIndex("payments_user_recurring_occurrence_uq").on(table.userId, table.recurringPaymentId, table.recurringOccurrenceDate).where(sql`${table.presetItemOrder} IS NULL`),
     check("payments_preset_item_order_nonnegative", sql`${table.presetItemOrder} >= 0`),
     check("payments_recurring_occurrence_pair", sql`(${table.recurringPaymentId} IS NULL) = (${table.recurringOccurrenceDate} IS NULL)`),
-    check("payments_amount_positive", sql`${table.amount} > 0`),
+    check("payments_amount_valid", sql`${table.amount} BETWEEN 0 AND 9007199254740991`),
   ],
 );
 

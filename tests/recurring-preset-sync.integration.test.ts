@@ -4,9 +4,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { buildPaymentExportData } from "../src/lib/payment-export";
 import { parsePaymentBackup } from "../src/lib/payment-import";
 import { resolvePresetItems } from "../src/lib/payment-preset";
-import { recurringOccurrenceSkipId } from "../src/lib/recurring";
+import { recurringOccurrenceSkipId, recurringPaymentId } from "../src/lib/recurring";
 import { parseSyncPullResponse, parseSyncPushResponse } from "../src/lib/sync";
-import type { PaymentPreset, RecurringPayment } from "../src/lib/types";
+import type { Payment, PaymentPreset, RecurringPayment } from "../src/lib/types";
 
 const testDatabaseUrl = process.env.SYNC_TEST_DATABASE_URL;
 const { authMock } = vi.hoisted(() => ({ authMock: vi.fn() }));
@@ -112,6 +112,159 @@ integrationDescribe("recurring preset replication", () => {
     });
     return { deviceA, deviceB };
   }
+
+  it("replicates zero and the largest safe integer and preserves zero against stale edits", async () => {
+    const fetchMock = mockSyncTransport();
+    try {
+      const deviceA = await loadClient(new IDBFactory());
+      await deviceA.seedDefaultData();
+      await deviceA.confirmSyncMigration(userId);
+      const payment: Payment = {
+        id: "zero-manual-payment", amount: 0, title: "ポイント全額充当",
+        paymentMethodId: "default-method-0", groupId: null, categoryId: null, isSecret: false,
+        paidAt: timestamp, createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+      };
+      const fixedZeroRule: RecurringPayment = {
+        ...rule, id: "zero-fixed-rule", presetId: null, amount: 0, frequency: "daily",
+      };
+      const variableZeroRule: RecurringPayment = {
+        ...fixedZeroRule, id: "zero-suggested-rule", amountType: "variable",
+      };
+      await deviceA.savePayment(payment);
+      await deviceA.saveRecurringPayment(fixedZeroRule);
+      await deviceA.saveRecurringPayment(variableZeroRule);
+      expect(await deviceA.trySync(userId)).toBe("synced");
+      expect(await deviceA.listOutbox()).toEqual([]);
+
+      const deviceB = await loadClient(new IDBFactory());
+      await deviceB.seedDefaultData();
+      await deviceB.confirmSyncMigration(userId);
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      expect(await deviceB.getPayment(payment.id)).toMatchObject({ amount: 0 });
+      expect(await deviceB.getRecurringPayment(fixedZeroRule.id)).toMatchObject({ amount: 0, amountType: "fixed" });
+      expect(await deviceB.getRecurringPayment(variableZeroRule.id)).toMatchObject({ amount: 0, amountType: "variable" });
+
+      // A zero-valued confirmed occurrence is recorded, not skipped.
+      const confirmed: Payment = {
+        ...payment, id: recurringPaymentId(fixedZeroRule.id, occurrenceDate),
+        recurringPaymentId: fixedZeroRule.id, recurringOccurrenceDate: occurrenceDate,
+      };
+      await deviceB.savePayment(confirmed);
+      await deviceB.setRecurringOccurrenceSkipped(fixedZeroRule.id, "2026-09-07", true);
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      expect(await deviceA.trySync(userId)).toBe("synced");
+      expect(await deviceA.getPayment(confirmed.id)).toMatchObject({ amount: 0, recurringOccurrenceDate: occurrenceDate });
+      expect(await deviceA.getRecurringOccurrenceSkip(recurringOccurrenceSkipId(fixedZeroRule.id, occurrenceDate))).toBeUndefined();
+      expect(await deviceA.getRecurringOccurrenceSkip(recurringOccurrenceSkipId(fixedZeroRule.id, "2026-09-07"))).toMatchObject({ isSkipped: true });
+      expect(await deviceA.getPayment(recurringPaymentId(fixedZeroRule.id, "2026-09-07"))).toBeUndefined();
+
+      // Safe integer limits must match across IndexedDB, REST, and PostgreSQL.
+      const large = Number.MAX_SAFE_INTEGER;
+      const firstEdit = "2026-09-06T00:01:00.000Z";
+      await deviceB.savePayment({ ...payment, amount: large, updatedAt: firstEdit });
+      await deviceB.saveRecurringPayment({ ...fixedZeroRule, amount: large, updatedAt: firstEdit });
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      expect(await deviceA.trySync(userId)).toBe("synced");
+      expect(await deviceA.getPayment(payment.id)).toMatchObject({ amount: large });
+      expect(await deviceA.getRecurringPayment(fixedZeroRule.id)).toMatchObject({ amount: large });
+
+      const finalEdit = "2026-09-06T00:03:00.000Z";
+      await deviceA.savePayment({ ...payment, amount: 0, updatedAt: finalEdit });
+      await deviceA.saveRecurringPayment({ ...fixedZeroRule, amount: 0, updatedAt: finalEdit });
+      const staleEdit = "2026-09-06T00:02:00.000Z";
+      await deviceB.savePayment({ ...payment, amount: 1200, updatedAt: staleEdit });
+      await deviceB.saveRecurringPayment({ ...fixedZeroRule, amount: 1200, updatedAt: staleEdit });
+      expect(await deviceA.trySync(userId)).toBe("synced");
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      expect(await deviceB.getPayment(payment.id)).toMatchObject({ amount: 0, updatedAt: finalEdit });
+      expect(await deviceB.getRecurringPayment(fixedZeroRule.id)).toMatchObject({ amount: 0, updatedAt: finalEdit });
+      expect(await deviceB.listOutbox()).toEqual([]);
+
+      // Direct DB clients also cannot persist negative or unsafe amounts.
+      const [row] = await database.select().from(tables.payments)
+        .where(eq(tables.payments.userId, userId));
+      expect(row.amount).toBe(0);
+      for (const invalid of [-1, Number.MAX_SAFE_INTEGER + 1]) {
+        await expect(sqlClient`UPDATE payments SET amount = ${invalid}::bigint WHERE user_id = ${userId} AND id = ${payment.id}`)
+          .rejects.toMatchObject({ code: "23514" });
+        await expect(sqlClient`UPDATE recurring_payments SET amount = ${invalid}::bigint WHERE user_id = ${userId} AND id = ${fixedZeroRule.id}`)
+          .rejects.toMatchObject({ code: "23514" });
+      }
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it("syncs all-zero preset execution and restores its recorded marker from JSON without treating it as a skip", async () => {
+    const fetchMock = mockSyncTransport();
+    try {
+      const { deviceA, deviceB } = await createDevices();
+      const zeroPreset = await deviceA.savePaymentPreset({
+        ...preset, items: preset.items.map((item, index) => ({ ...item, amount: index === 0 ? 0 : item.amount })),
+      });
+      expect(await deviceA.trySync(userId)).toBe("synced");
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      const syncedPreset = (await deviceB.getPaymentPreset(preset.id))!;
+      expect(syncedPreset.items.map((item) => item.amount)).toEqual([0, preset.items[1].amount]);
+      expect(syncedPreset.items).toEqual(zeroPreset.items);
+      const syncedRule = (await deviceB.getRecurringPayment(rule.id))!;
+      const items = resolvePresetItems(syncedPreset, {
+        paymentMethods: await deviceB.listPaymentMethods(), groups: [], categories: [],
+      }, { [syncedPreset.items[1].id]: { amount: 0 } });
+      expect(items.map((item) => [item.amount, item.included, item.error])).toEqual([
+        [0, true, null], [0, true, null],
+      ]);
+      const execution = { rule: syncedRule, preset: syncedPreset, items, occurrenceDate, paidAt: timestamp, timestamp };
+      const payments = await deviceB.executeRecurringPresetOccurrence(execution);
+      expect(payments.map((payment) => payment.amount)).toEqual([0, 0]);
+      const skipDate = "2026-09-13";
+      await deviceB.setRecurringOccurrenceSkipped(rule.id, skipDate, true);
+      expect(await deviceB.trySync(userId)).toBe("synced");
+      expect(await deviceA.trySync(userId)).toBe("synced");
+      expect((await deviceA.listPayments()).map((payment) => payment.amount)).toEqual([0, 0]);
+      const recordedId = recurringOccurrenceSkipId(rule.id, occurrenceDate);
+      const skippedId = recurringOccurrenceSkipId(rule.id, skipDate);
+      expect(await deviceA.getRecurringOccurrenceSkip(recordedId)).toMatchObject({
+        recordedPaymentIds: payments.map((payment) => payment.id),
+      });
+      const skippedMarker = await deviceA.getRecurringOccurrenceSkip(skippedId);
+      expect(skippedMarker?.isSkipped).toBe(true);
+      expect(skippedMarker?.recordedPaymentIds ?? null).toBeNull();
+      expect(await database.select().from(tables.payments).where(eq(tables.payments.userId, userId)))
+        .toHaveLength(2);
+
+      const manualZero: Payment = {
+        id: "manual-zero-backup", amount: 0, title: "無料取得", paymentMethodId: "default-method-0",
+        groupId: null, categoryId: null, isSecret: false,
+        paidAt: timestamp, createdAt: timestamp, updatedAt: timestamp, deletedAt: null,
+      };
+      await deviceA.savePayment(manualZero);
+      const backup = buildPaymentExportData(
+        await deviceA.listPayments(true), await deviceA.listAllGroups(), await deviceA.listPaymentMethods(true),
+        (await deviceA.getSettings()) ?? null, timestamp, await deviceA.listCategories(true),
+        await deviceA.listRecurringPayments(true), await deviceA.listPaymentPresets(true),
+        await deviceA.listRecurringOccurrenceSkips(true),
+      );
+      const parsed = parsePaymentBackup(JSON.parse(JSON.stringify(backup)));
+      if (!parsed.ok) throw new Error(parsed.error);
+      const restored = await loadClient(new IDBFactory());
+      await restored.seedDefaultData();
+      await restored.importPaymentBackup(parsed.data);
+      expect((await restored.listPayments()).map((payment) => payment.amount)).toEqual([0, 0, 0]);
+      expect(await restored.getPayment(manualZero.id)).toMatchObject({ amount: 0 });
+      expect(await restored.getRecurringOccurrenceSkip(recordedId)).toMatchObject({
+        recordedPaymentIds: payments.map((payment) => payment.id),
+      });
+      expect((await restored.getRecurringOccurrenceSkip(skippedId))?.recordedPaymentIds ?? null).toBeNull();
+      const restoredPreset = (await restored.getPaymentPreset(preset.id))!;
+      expect(restoredPreset.items.map((item) => item.amount)).toEqual([0, preset.items[1].amount]);
+      await expect(restored.executeRecurringPresetOccurrence({
+        ...execution, rule: (await restored.getRecurringPayment(rule.id))!, preset: restoredPreset,
+      })).rejects.toThrow(/記録済み|スキップ済み/);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
 
   it("preserves legacy preset omission but replicates explicit unlink and automatic mode on another device", async () => {
     const fetchMock = mockSyncTransport();

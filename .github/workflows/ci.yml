@@ -41,6 +41,9 @@ jobs:
       - name: Install dependencies
         run: mise exec -- pnpm install --frozen-lockfile
 
+      - name: Validate migration metadata
+        run: mise exec -- pnpm db:check
+
       - name: Apply database migrations
         env:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/payment_manager
@@ -156,7 +159,7 @@ jobs:
           # Reproduce files and parent directories created by git pull under umask 077.
           # This runs after the ordinary Docker smoke tests, on the CI checkout only.
           chmod 0700 src src/lib src/server scripts
-          chmod 0600 src/lib/recurring.ts src/lib/types.ts scripts/run-recurring-scheduler.mjs
+          chmod 0600 src/lib/recurring.ts src/lib/payment-amount.ts src/lib/types.ts scripts/run-recurring-scheduler.mjs
           find src/server/recurring -type d -exec chmod 0700 {} +
           find src/server/recurring -type f -exec chmod 0600 {} +
           docker compose --env-file .env.docker build scheduler
@@ -165,10 +168,10 @@ jobs:
             for dir in /app/src /app/src/lib /app/src/server /app/src/server/recurring /app/scripts; do
               test -r "$dir" && test -x "$dir" || exit 1
             done
-            for file in /app/src/lib/recurring.ts /app/src/lib/types.ts /app/src/server/recurring/scheduler.mjs /app/scripts/run-recurring-scheduler.mjs; do
+            for file in /app/src/lib/recurring.ts /app/src/lib/payment-amount.ts /app/src/lib/types.ts /app/src/server/recurring/scheduler.mjs /app/scripts/run-recurring-scheduler.mjs; do
               test -r "$file" || exit 1
             done
-            stat -c "%a %U:%G %n" /app/src /app/src/lib /app/src/server /app/src/server/recurring /app/scripts /app/src/lib/recurring.ts /app/src/lib/types.ts /app/src/server/recurring/scheduler.mjs /app/scripts/run-recurring-scheduler.mjs
+            stat -c "%a %U:%G %n" /app/src /app/src/lib /app/src/server /app/src/server/recurring /app/scripts /app/src/lib/recurring.ts /app/src/lib/payment-amount.ts /app/src/lib/types.ts /app/src/server/recurring/scheduler.mjs /app/scripts/run-recurring-scheduler.mjs
           '
           # The preceding trusted-proxy smoke test left an enabled worker and a migrated DB.
           active="$(docker compose --env-file .env.docker run --rm --no-deps scheduler node scripts/run-recurring-scheduler.mjs --once)"
