@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
-import { isPaymentAmount, parsePaymentAmount } from "../src/lib/payment-amount";
+import { formatYen } from "../src/lib/format";
+import { isPaymentAmount, parsePaymentAmount, sumPaymentAmounts } from "../src/lib/payment-amount";
 
 describe("payment amount validation", () => {
+  it("sums and formats amounts exactly beyond Number.MAX_SAFE_INTEGER", () => {
+    const sum = sumPaymentAmounts([{ amount: Number.MAX_SAFE_INTEGER }, { amount: 2 }, { amount: 0 }]);
+    expect(sum).toBe(BigInt("9007199254740993"));
+    expect(formatYen(sum)).toBe("￥9,007,199,254,740,993");
+    expect(sumPaymentAmounts([])).toBe(BigInt(0));
+    expect(formatYen(BigInt(0))).toBe(formatYen(0));
+  });
+
   it("accepts zero and the safe integer bounds without losing precision", () => {
     for (const amount of [0, 1, 2147483648, Number.MAX_SAFE_INTEGER]) {
       expect(isPaymentAmount(amount)).toBe(true);

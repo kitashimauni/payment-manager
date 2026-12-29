@@ -31,6 +31,17 @@ function payment(id: string, overrides: Partial<Payment> = {}): Payment {
 }
 
 describe("payment history search", () => {
+  it("keeps exact visible daily totals across the safe integer boundary", () => {
+    const max = payment("max", { amount: Number.MAX_SAFE_INTEGER });
+    const two = payment("two", { amount: 2 });
+    const hidden = payment("secret", { amount: 1, isSecret: true });
+    const all = [max, two, hidden];
+    const visible = groupVisiblePaymentsByDay(filterPayments(all, DEFAULT_PAYMENT_SEARCH_FILTERS));
+    expect(visible[0].total).toBe(BigInt("9007199254740993"));
+    const revealed = groupVisiblePaymentsByDay(filterPayments(all, DEFAULT_PAYMENT_SEARCH_FILTERS, { includeSecrets: true }));
+    expect(revealed[0].total).toBe(BigInt("9007199254740994"));
+  });
+
   it("filters exact zero and includes a zero-only day without increasing totals", () => {
     const zero = payment("zero", { amount: 0 });
     const positive = payment("positive", { amount: 100 });
@@ -38,7 +49,7 @@ describe("payment history search", () => {
     expect(isPaymentAmountFilterValid("0")).toBe(true);
     expect(isPaymentSearchActive(filters)).toBe(true);
     expect(groupVisiblePaymentsByDay(filterPayments([zero, positive], filters)))
-      .toMatchObject([{ items: [zero], total: 0 }]);
+      .toMatchObject([{ items: [zero], total: BigInt(0) }]);
     expect(filterPayments([zero, positive], { ...filters, maxAmount: "" })).toHaveLength(2);
   });
 
@@ -54,9 +65,9 @@ describe("payment history search", () => {
     ];
     const filters = { ...DEFAULT_PAYMENT_SEARCH_FILTERS, maxAmount: "900" };
     const visible = groupVisiblePaymentsByDay(filterPayments(payments, filters));
-    expect(visible).toMatchObject([{ items: [evening, morning], total: 1100 }]);
+    expect(visible).toMatchObject([{ items: [evening, morning], total: BigInt(1100) }]);
     const revealed = groupVisiblePaymentsByDay(filterPayments(payments, filters, { includeSecrets: true }));
-    expect(revealed.map((day) => day.total)).toEqual([200, 1350]);
+    expect(revealed.map((day) => day.total)).toEqual([BigInt(200), BigInt(1350)]);
   });
 
   it("filters categories independently from groups, including unclassified and secrets", () => {

@@ -14,7 +14,7 @@ import {
 } from "@/lib/db";
 import { formatYen } from "@/lib/format";
 import { MAX_PRESET_ITEMS } from "@/lib/payment-preset";
-import { parsePaymentAmount } from "@/lib/payment-amount";
+import { parsePaymentAmount, sumPaymentAmounts } from "@/lib/payment-amount";
 import type { Category, Group, PaymentMethod, PaymentPreset } from "@/lib/types";
 import { OfflineAwareLink } from "@/components/offline-aware-link";
 
@@ -200,7 +200,7 @@ export default function PresetsPage() {
   }
 
   function presetCard(preset: PaymentPreset) {
-    const total = preset.items.reduce((sum, item) => sum + item.amount, 0);
+    const total = sumPaymentAmounts(preset.items);
     return <article className={preset.isActive && !preset.deletedAt ? "preset-card" : "preset-card preset-card-archived"} key={preset.id}>
       <div className="preset-card-main">
         <div>

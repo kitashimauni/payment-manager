@@ -4,6 +4,7 @@ import { useParams, useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getGroup, getSettings, listCategories, listPaymentMethods, listPayments, now, removeGroup, saveGroup, saveSettings, seedDefaultData, setGroupStatus, subscribeToLocalDataChanges, type LocalDataChange } from "@/lib/db";
 import { formatYen } from "@/lib/format";
+import { sumPaymentAmounts } from "@/lib/payment-amount";
 import type { Category, Group, Payment, PaymentMethod, UserSettings } from "@/lib/types";
 import { PaymentList } from "@/components/payment-list";
 import { Toast } from "@/components/toast";
@@ -64,7 +65,7 @@ export default function GroupDetailPage() {
     });
   }, [params.id]);
 
-  const total = useMemo(() => payments.reduce((sum, payment) => sum + payment.amount, 0), [payments]);
+  const total = useMemo(() => sumPaymentAmounts(payments), [payments]);
   const visiblePayments = useMemo(() => payments.filter((payment) => isPaymentVisible(payment)), [payments]);
 
   async function toggleCurrent() {

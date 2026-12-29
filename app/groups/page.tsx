@@ -3,6 +3,7 @@
 import { FormEvent, useEffect, useMemo, useState } from "react";
 import { listAllGroups, listPayments, getSettings, now, saveGroup, saveSettings, seedDefaultData, subscribeToLocalDataChanges, uuid } from "@/lib/db";
 import { formatYen } from "@/lib/format";
+import { sumPaymentAmounts } from "@/lib/payment-amount";
 import type { Group, Payment, UserSettings } from "@/lib/types";
 import { OfflineAwareLink } from "@/components/offline-aware-link";
 
@@ -29,7 +30,7 @@ export default function GroupsPage() {
 
   const stats = useMemo(() => new Map(groups.map((group) => {
     const items = payments.filter((payment) => payment.groupId === group.id);
-    return [group.id, { count: items.length, total: items.reduce((sum, payment) => sum + payment.amount, 0) }];
+    return [group.id, { count: items.length, total: sumPaymentAmounts(items) }];
   })), [groups, payments]);
 
   async function addGroup(event: FormEvent<HTMLFormElement>) {
@@ -62,7 +63,7 @@ export default function GroupsPage() {
           <h2 className="section-label" id={`group-${status}`}>{status === "active" ? "利用中" : "アーカイブ済み"}</h2>
           <div className="group-list">
             {items.map((group) => {
-              const stat = stats.get(group.id) ?? { count: 0, total: 0 };
+              const stat = stats.get(group.id) ?? { count: 0, total: BigInt(0) };
               const current = status === "active" && settings?.currentGroupId === group.id;
               return <div className={current ? "group-card current" : "group-card"} key={group.id}>
                 {current ? <span className="current-badge">CURRENT GROUP</span> : null}

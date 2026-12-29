@@ -10,3 +10,9 @@ export function parsePaymentAmount(input: string): number | null {
   const amount = Number(trimmed);
   return isPaymentAmount(amount) ? amount : null;
 }
+
+/** Keep display-only totals exact even when valid individual amounts exceed
+ * the safe integer limit in aggregate. Do not change the persisted number type. */
+export function sumPaymentAmounts(items: readonly { amount: number }[]): bigint {
+  return items.reduce((sum, item) => sum + BigInt(item.amount), BigInt(0));
+}

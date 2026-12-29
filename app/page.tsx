@@ -29,7 +29,7 @@ import { resolveSelectedPaymentMethodId } from "@/lib/payment-method-selection";
 import { createLatestRefresh } from "@/lib/latest-refresh";
 import { presetExecutionError, resolvePresetItems } from "@/lib/payment-preset";
 import { isPaymentVisible } from "@/lib/payment-search";
-import { parsePaymentAmount } from "@/lib/payment-amount";
+import { parsePaymentAmount, sumPaymentAmounts } from "@/lib/payment-amount";
 
 const PRESET_RUN_TOKEN_PREFIX = "payment-manager:preset-run:";
 
@@ -224,7 +224,7 @@ export default function HomePage() {
       });
       clearPresetRunToken(preset.id);
       await refresh();
-      const total = payments.reduce((sum, payment) => sum + payment.amount, 0);
+      const total = sumPaymentAmounts(payments);
       payments.forEach((payment) => void warmOfflineRoutes([`/payments/${payment.id}`]));
       setToast({ message: `${preset.name}を${payments.length}件・${formatYen(total)}で登録しました` });
       setRunPreset(null);
@@ -287,7 +287,7 @@ export default function HomePage() {
               {presets.map((preset) => <div className="preset-quick-row" key={preset.id}>
                 <button className="preset-quick-button" type="button" disabled={presetBusy} onClick={() => quickRunPreset(preset)}>
                   <strong>{preset.name}</strong>
-                  <span>{preset.items.length}件 · {formatYen(preset.items.reduce((sum, item) => sum + item.amount, 0))}</span>
+                  <span>{preset.items.length}件 · {formatYen(sumPaymentAmounts(preset.items))}</span>
                 </button>
                 <button className="small-button ghost" type="button" disabled={presetBusy} onClick={() => openPresetRun(preset)}>確認</button>
               </div>)}

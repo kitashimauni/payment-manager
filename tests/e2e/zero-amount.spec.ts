@@ -208,3 +208,63 @@ test("records all-zero scheduled preset occurrences once, never as a skip", asyn
   await expect(row).toHaveCount(1);
   await expect(row.locator(".payment-amount")).toHaveText("￥0");
 });
+
+test("renders exact daily, period, breakdown and group totals above the safe integer limit", async ({ page }) => {
+  const exact = "￥9,007,199,254,740,993";
+  await page.goto("/groups");
+  await page.getByLabel("グループ名").fill("精度検証");
+  await page.getByRole("button", { name: "＋ 作成" }).click();
+  const group = page.locator(".group-card").filter({ hasText: "精度検証" });
+  await group.getByRole("button", { name: "現在のグループにする" }).click();
+  await expect(group).toContainText("CURRENT GROUP");
+
+  await page.goto("/");
+  await registerPayment(page, "9007199254740991", "最大金額");
+  await registerPayment(page, "2", "追加金額");
+
+  await page.goto("/payments");
+  await expect(page.locator(".date-heading .date-total")).toHaveText(`合計 ${exact}`);
+  await expect(page.locator(".summary-metric-primary")).toContainText(exact);
+  await expect(page.locator(".summary-metrics")).toContainText("2件");
+  for (const heading of ["グループ別", "カテゴリ別", "支払い方法別"]) {
+    await expect(page.locator(".summary-breakdown").filter({ hasText: heading })).toContainText(exact);
+  }
+
+  // Large totals must remain readable in both narrow and wide layouts.
+  for (const width of [320, 1280]) {
+    await page.setViewportSize({ width, height: 800 });
+    for (const selector of [".date-total", ".summary-metric-primary strong", ".summary-row > span:last-child"]) {
+      const elements = page.locator(selector);
+      for (const element of await elements.all()) {
+        expect(await element.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+      }
+    }
+  }
+
+  await page.goto("/groups");
+  await expect(group.locator(".group-card-meta")).toContainText(exact);
+  await group.getByRole("link").click();
+  await expect(page.locator(".total-amount")).toHaveText(exact);
+});
+
+test("shows exact large preset definition, quick entry and completion totals", async ({ page }) => {
+  const exact = "￥9,007,199,254,740,993";
+  await page.goto("/presets");
+  await page.getByLabel("プリセット名").fill("大きな合計");
+  await page.getByLabel("明細1の名称").fill("最大");
+  await page.getByLabel("明細1の金額").fill("9007199254740991");
+  await page.getByRole("button", { name: "＋ 明細を追加" }).click();
+  await page.getByLabel("明細2の名称").fill("追加");
+  await page.getByLabel("明細2の金額").fill("2");
+  await page.getByRole("button", { name: "プリセットを追加", exact: true }).click();
+  await expect(page.getByRole("status")).toContainText("プリセットを追加しました");
+  await expect(page.locator(".preset-card").filter({ hasText: "大きな合計" })).toContainText(`合計 ${exact}`);
+
+  await page.goto("/");
+  const quick = page.locator(".preset-quick-button").filter({ hasText: "大きな合計" });
+  await expect(quick).toContainText(exact);
+  await quick.click();
+  await expect(page.getByRole("status")).toContainText(`2件・${exact}`);
+  await page.goto("/payments");
+  await expect(page.locator(".summary-metric-primary")).toContainText(exact);
+});

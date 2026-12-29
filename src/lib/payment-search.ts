@@ -67,16 +67,16 @@ export function isPaymentVisible(payment: Payment, includeSecrets = false) {
 }
 
 export function groupVisiblePaymentsByDay(visiblePayments: readonly Payment[]) {
-  const days = new Map<string, { date: string; items: Payment[]; total: number }>();
+  const days = new Map<string, { date: string; items: Payment[]; total: bigint }>();
   for (const payment of visiblePayments) {
     const date = new Date(payment.paidAt).toLocaleDateString("ja-JP", { timeZone: "Asia/Tokyo" });
     let day = days.get(date);
     if (!day) {
-      day = { date, items: [], total: 0 };
+      day = { date, items: [], total: BigInt(0) };
       days.set(date, day);
     }
     day.items.push(payment);
-    day.total += payment.amount;
+    day.total += BigInt(payment.amount);
   }
   return Array.from(days.values());
 }
